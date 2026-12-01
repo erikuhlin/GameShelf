@@ -64,10 +64,18 @@ export function YearWrappedModal({
   const [copiedLink, setCopiedLink] = useState(false);
   const [showShareCardPreview, setShowShareCardPreview] = useState(false);
 
-  // Lägg till pågående / ongoing spel-väljare
+  // Lägg till spel-väljare (släppta valt år, pågående/ongoing eller alla)
   const [showAddGamesPicker, setShowAddGamesPicker] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
-  const [pickerFilter, setPickerFilter] = useState<'active' | 'all'>('active');
+  const [pickerFilter, setPickerFilter] = useState<'released' | 'active' | 'all'>('active');
+
+  const isPastYear = selectedYear < currentYear;
+
+  const openAddGamesPicker = () => {
+    setPickerSearch('');
+    setPickerFilter(selectedYear < currentYear ? 'released' : 'active');
+    setShowAddGamesPicker(true);
+  };
 
   // Manuell rangordning av årets spel (plats #1 blir automatiskt GOTY)
   const [isReordering, setIsReordering] = useState(false);
@@ -256,10 +264,20 @@ export function YearWrappedModal({
       });
   }, [games, selectedYear, sortedYearGames, yearAllGames]);
 
-  // Valbara spel för "Lägg till pågående / ongoing" (exkluderar redan klara detta år)
+  // Valbara spel för "Lägg till i topplistan" (exkluderar redan klara detta år)
   const addableBaseGames = useMemo(() => {
     return games.filter((g) => !yearCompletedIdSet.has(g.id.toLowerCase()));
   }, [games, yearCompletedIdSet]);
+
+  const releasedInYearAddableGames = useMemo(() => {
+    return addableBaseGames.filter((g) => getEffectiveReleaseYear(g) === selectedYear);
+  }, [addableBaseGames, selectedYear]);
+
+  const unaddedPlayedFromYear = useMemo(() => {
+    return releasedInYearAddableGames.filter(
+      (g) => g.status !== 'notStarted' && !addedIdsForYear.has(g.id.toLowerCase())
+    );
+  }, [releasedInYearAddableGames, addedIdsForYear]);
 
   const activeAddableCount = useMemo(() => {
     return addableBaseGames.filter(isOngoingOrActive).length;
@@ -268,7 +286,9 @@ export function YearWrappedModal({
   const pickerGames = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase();
     const base =
-      pickerFilter === 'active'
+      pickerFilter === 'released'
+        ? releasedInYearAddableGames
+        : pickerFilter === 'active'
         ? addableBaseGames.filter(isOngoingOrActive)
         : addableBaseGames;
 
@@ -276,11 +296,29 @@ export function YearWrappedModal({
       ? base.filter((g) => g.title.toLowerCase().includes(q))
       : base;
 
+    const gotyLower = crownedGotyGame?.id.toLowerCase();
+
     return [...filtered].sort((a, b) => {
       // Redan tillagda längst upp
       const aAdded = addedIdsForYear.has(a.id.toLowerCase()) ? 1 : 0;
       const bAdded = addedIdsForYear.has(b.id.toLowerCase()) ? 1 : 0;
       if (aAdded !== bAdded) return bAdded - aAdded;
+
+      if (gotyLower) {
+        if (a.id.toLowerCase() === gotyLower) return -1;
+        if (b.id.toLowerCase() === gotyLower) return 1;
+      }
+
+      if (pickerFilter === 'released') {
+        const playedA = a.status !== 'notStarted' ? 0 : 1;
+        const playedB = b.status !== 'notStarted' ? 0 : 1;
+        if (playedA !== playedB) return playedA - playedB;
+
+        const rDiff = (b.rating || 0) - (a.rating || 0);
+        if (rDiff !== 0) return rDiff;
+
+        return a.title.localeCompare(b.title, 'sv');
+      }
 
       // Prioritera Spelar nu > Ongoing > Pausat > Övriga
       const rank = (g: Game) => {
@@ -298,7 +336,14 @@ export function YearWrappedModal({
 
       return a.title.localeCompare(b.title, 'sv');
     });
-  }, [addableBaseGames, pickerFilter, pickerSearch, addedIdsForYear]);
+  }, [
+    addableBaseGames,
+    releasedInYearAddableGames,
+    pickerFilter,
+    pickerSearch,
+    addedIdsForYear,
+    crownedGotyGame,
+  ]);
 
   // Total speltid (timmar): klara spel räknar max(loggat, estimerat), tillagda räknar endast loggad tid
   const totalYearHours = useMemo(() => {
@@ -395,6 +440,30 @@ export function YearWrappedModal({
     onUpdateProfile({
       ...profile,
       wrappedOrderByYear: nextOrderMap,
+    });
+  };
+
+  const handleAddMultipleWrappedGames = (gamesToAdd: Game[]) => {
+    if (!profile || gamesToAdd.length === 0) return;
+    const currentMap: Record<string, string[]> = { ...(profile.wrappedGamesByYear || {}) };
+    const existing = currentMap[yearKey] ? [...currentMap[yearKey]] : [];
+    const existingLower = new Set(existing.map((id) => id.toLowerCase()));
+    let changed = false;
+
+    gamesToAdd.forEach((g) => {
+      const lower = g.id.toLowerCase();
+      if (!existingLower.has(lower)) {
+        existing.push(g.id);
+        existingLower.add(lower);
+        changed = true;
+      }
+    });
+
+    if (!changed) return;
+    currentMap[yearKey] = existing;
+    onUpdateProfile({
+      ...profile,
+      wrappedGamesByYear: currentMap,
     });
   };
 
@@ -540,7 +609,9 @@ export function YearWrappedModal({
                   Spelåret {selectedYear}
                 </div>
                 <h2 className="text-base sm:text-lg font-extrabold text-white truncate">
-                  Lägg till pågående & ongoing spel
+                  {isPastYear
+                    ? `Lägg till spel i topplistan ${selectedYear}`
+                    : 'Lägg till pågående & ongoing spel'}
                 </h2>
               </div>
             </div>
@@ -589,17 +660,27 @@ export function YearWrappedModal({
         </div>
 
         {showAddGamesPicker ? (
-          /* VÄLJARE FÖR ATT LÄGGA TILL PÅGÅENDE / ONGOING SPEL */
+          /* VÄLJARE FÖR ATT LÄGGA TILL SPEL I SPELÅRETS TOPPLISTA */
           <div className="flex flex-col flex-1 min-h-0">
             <div className="p-4 sm:px-6 border-b border-white/10 space-y-3 bg-zinc-950/40 shrink-0">
               <p className="text-xs text-zinc-300">
-                Välj pågående, löpande (ongoing) eller andra spel du vill ha med i ditt Spelår{' '}
-                <span className="font-bold text-amber-300">{selectedYear}</span> — så hamnar de på
-                årets lista och kan koras till Game of the Year.
+                {isPastYear ? (
+                  <>
+                    Välj spel släppta <span className="font-bold text-amber-300">{selectedYear}</span>{' '}
+                    (eller valfria spel ur biblioteket) för att bygga din topplista för{' '}
+                    <span className="font-bold text-amber-300">{selectedYear}</span>.
+                  </>
+                ) : (
+                  <>
+                    Välj pågående, löpande (ongoing) eller spel släppta{' '}
+                    <span className="font-bold text-amber-300">{selectedYear}</span> som du vill ha
+                    med i årets topplista.
+                  </>
+                )}
               </p>
 
-              <div className="flex flex-col sm:flex-row gap-2">
-                <div className="relative flex-1">
+              <div className="flex flex-col gap-2">
+                <div className="relative">
                   <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
@@ -610,11 +691,22 @@ export function YearWrappedModal({
                   />
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setPickerFilter('released')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      pickerFilter === 'released'
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    Släppta {selectedYear} ({releasedInYearAddableGames.length})
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPickerFilter('active')}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                       pickerFilter === 'active'
                         ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                         : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-zinc-200'
@@ -625,7 +717,7 @@ export function YearWrappedModal({
                   <button
                     type="button"
                     onClick={() => setPickerFilter('all')}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                       pickerFilter === 'all'
                         ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                         : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-zinc-200'
@@ -634,6 +726,19 @@ export function YearWrappedModal({
                     Alla spel ({addableBaseGames.length})
                   </button>
                 </div>
+
+                {pickerFilter === 'released' && unaddedPlayedFromYear.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleAddMultipleWrappedGames(unaddedPlayedFromYear)}
+                    className="w-full py-2 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-bold text-amber-300 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>
+                      Lägg till alla spelade från {selectedYear} ({unaddedPlayedFromYear.length})
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -643,11 +748,13 @@ export function YearWrappedModal({
                   <p className="text-xs text-zinc-400">
                     {pickerSearch.trim()
                       ? `Inga spel matchade "${pickerSearch}".`
+                      : pickerFilter === 'released'
+                      ? `Inga fler spel släppta ${selectedYear} hittades i ditt bibliotek.`
                       : pickerFilter === 'active'
                       ? 'Inga pågående, pausade eller ongoing-spel hittades i ditt bibliotek.'
                       : 'Inga fler spel att lägga till.'}
                   </p>
-                  {pickerFilter === 'active' && addableBaseGames.length > 0 && (
+                  {pickerFilter !== 'all' && addableBaseGames.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setPickerFilter('all')}
@@ -660,6 +767,10 @@ export function YearWrappedModal({
               ) : (
                 pickerGames.map((game) => {
                   const isAdded = addedIdsForYear.has(game.id.toLowerCase());
+                  const isGoty = Boolean(
+                    crownedGotyGame && game.id.toLowerCase() === crownedGotyGame.id.toLowerCase()
+                  );
+                  const relYear = getEffectiveReleaseYear(game);
                   return (
                     <div
                       key={game.id}
@@ -685,9 +796,21 @@ export function YearWrappedModal({
                       </div>
 
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="font-bold text-sm text-white truncate">{game.title}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="font-bold text-sm text-white truncate">{game.title}</div>
+                          {isGoty && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-400 text-black text-[9px] font-black shrink-0">
+                              👑 GOTY
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-2 flex-wrap">
                           {renderStatusPill(game, true)}
+                          {pickerFilter !== 'released' && relYear && (
+                            <span className="text-[10px] font-semibold text-zinc-400">
+                              {relYear}
+                            </span>
+                          )}
                           {game.rating && game.rating > 0 ? (
                             <span className="text-[11px] font-bold text-amber-400 flex items-center gap-0.5">
                               <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
@@ -1000,11 +1123,11 @@ export function YearWrappedModal({
                   {!isReordering && (
                     <button
                       type="button"
-                      onClick={() => setShowAddGamesPicker(true)}
+                      onClick={openAddGamesPicker}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-bold text-amber-300 transition cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Lägg till pågående</span>
+                      <span>{isPastYear ? `Lägg till från ${selectedYear}` : 'Lägg till pågående'}</span>
                     </button>
                   )}
                 </div>
@@ -1031,11 +1154,15 @@ export function YearWrappedModal({
                   </p>
                   <button
                     type="button"
-                    onClick={() => setShowAddGamesPicker(true)}
+                    onClick={openAddGamesPicker}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-amber-300 font-bold text-xs transition cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Lägg till pågående / ongoing spel</span>
+                    <span>
+                      {isPastYear
+                        ? `Bygg topplista med spel från ${selectedYear}`
+                        : 'Lägg till pågående / ongoing spel'}
+                    </span>
                   </button>
                 </div>
               ) : (

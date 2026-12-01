@@ -736,7 +736,11 @@ struct YearWrappedSheet: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "plus.circle.fill")
-                            Text("Lägg till pågående / ongoing spel")
+                            Text(
+                                selectedYear < currentCalendarYear
+                                ? "Bygg topplista med spel från \(String(selectedYear))"
+                                : "Lägg till pågående / ongoing spel"
+                            )
                                 .font(.caption.weight(.bold))
                         }
                         .padding(.horizontal, 14)
@@ -1379,7 +1383,7 @@ struct YearWrappedShareView: View {
     }
 }
 
-// MARK: - Sheet för att lägga till pågående / ongoing spel i Spelåret
+// MARK: - Sheet för att lägga till spel i Spelåret (släppta valt år, pågående/ongoing eller alla)
 struct YearWrappedAddGamesSheet: View {
     let year: Int
     let excludedGameIDs: Set<UUID>
@@ -1389,14 +1393,35 @@ struct YearWrappedAddGamesSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     enum FilterMode: String, CaseIterable, Identifiable {
-        case active = "Pågående & Ongoing"
-        case all = "Alla spel"
+        case releasedInYear = "released"
+        case active = "active"
+        case all = "all"
 
         var id: String { rawValue }
     }
 
-    @State private var filterMode: FilterMode = .active
+    @State private var filterMode: FilterMode
     @State private var searchText: String = ""
+
+    private var isPastYear: Bool {
+        year < Calendar.current.component(.year, from: Date())
+    }
+
+    init(year: Int, excludedGameIDs: Set<UUID>) {
+        self.year = year
+        self.excludedGameIDs = excludedGameIDs
+        let currentY = Calendar.current.component(.year, from: Date())
+        _filterMode = State(initialValue: year < currentY ? .releasedInYear : .active)
+    }
+
+    private func releaseYear(for game: Game) -> Int? {
+        if game.releaseYear > 1970 { return game.releaseYear }
+        if let ts = game.firstReleaseDate {
+            let y = Calendar.current.component(.year, from: Date(timeIntervalSince1970: TimeInterval(ts)))
+            return y > 1970 ? y : nil
+        }
+        return nil
+    }
 
     private func isOngoingOrActive(_ game: Game) -> Bool {
         if game.status == .playing || game.status == .paused { return true }
@@ -1408,24 +1433,58 @@ struct YearWrappedAddGamesSheet: View {
         store.games.filter { !excludedGameIDs.contains($0.id) }
     }
 
+    private var releasedInYearGames: [Game] {
+        addableBaseGames.filter { releaseYear(for: $0) == year }
+    }
+
+    private var unaddedPlayedFromYear: [Game] {
+        releasedInYearGames.filter { game in
+            game.status != .notStarted && !profile.isWrappedGame(game.id, forYear: year)
+        }
+    }
+
     private var activeCount: Int {
         addableBaseGames.filter { isOngoingOrActive($0) }.count
     }
 
     private var filteredGames: [Game] {
-        let base: [Game] = (filterMode == .active)
-            ? addableBaseGames.filter { isOngoingOrActive($0) }
-            : addableBaseGames
+        let base: [Game]
+        switch filterMode {
+        case .releasedInYear:
+            base = releasedInYearGames
+        case .active:
+            base = addableBaseGames.filter { isOngoingOrActive($0) }
+        case .all:
+            base = addableBaseGames
+        }
 
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let matched = query.isEmpty
             ? base
             : base.filter { $0.title.lowercased().contains(query) }
 
+        let gotyID = profile.getGoty(forYear: year)
+
         return matched.sorted { a, b in
             let aAdded = profile.isWrappedGame(a.id, forYear: year)
             let bAdded = profile.isWrappedGame(b.id, forYear: year)
             if aAdded != bAdded { return aAdded }
+
+            if a.id == gotyID { return true }
+            if b.id == gotyID { return false }
+
+            if filterMode == .releasedInYear {
+                // Spelade/klara spel före ej påbörjade, sedan högst betyg
+                let playedA = a.status != .notStarted ? 0 : 1
+                let playedB = b.status != .notStarted ? 0 : 1
+                if playedA != playedB { return playedA < playedB }
+
+                let ratingA = a.rating ?? 0
+                let ratingB = b.rating ?? 0
+                if ratingA != ratingB { return ratingA > ratingB }
+
+                return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+            }
 
             func rank(_ g: Game) -> Int {
                 if g.status == .playing { return 0 }
@@ -1455,15 +1514,45 @@ struct YearWrappedAddGamesSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Välj pågående, löpande (ongoing) eller andra spel som du vill inkludera i Spelåret \(String(year)) så kan de synas på listan och koras till GOTY.")
+                    Text(
+                        isPastYear
+                        ? "Välj spel släppta \(String(year)) (eller valfria spel ur biblioteket) för att bygga din topplista för \(String(year))."
+                        : "Välj pågående, löpande (ongoing) eller spel släppta \(String(year)) som du vill ha med i din topplista."
+                    )
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
                     Picker("Filter", selection: $filterMode) {
-                        Text("Pågående & Ongoing (\(activeCount))").tag(FilterMode.active)
-                        Text("Alla spel (\(addableBaseGames.count))").tag(FilterMode.all)
+                        Text("Släppta \(String(year)) (\(releasedInYearGames.count))").tag(FilterMode.releasedInYear)
+                        Text("Pågående (\(activeCount))").tag(FilterMode.active)
+                        Text("Alla (\(addableBaseGames.count))").tag(FilterMode.all)
                     }
                     .pickerStyle(.segmented)
+
+                    if filterMode == .releasedInYear && !unaddedPlayedFromYear.isEmpty {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                profile.addWrappedGames(unaddedPlayedFromYear.map(\.id), forYear: year)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption2.weight(.bold))
+                                Text("Lägg till alla spelade från \(String(year)) (\(unaddedPlayedFromYear.count))")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color.amber.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Color.amber.opacity(0.35), lineWidth: 1)
+                            )
+                            .foregroundStyle(Color.amber)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -1479,6 +1568,8 @@ struct YearWrappedAddGamesSheet: View {
                         Text(
                             !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             ? "Inga spel matchade \"\(searchText)\""
+                            : filterMode == .releasedInYear
+                            ? "Inga fler spel släppta \(String(year)) hittades i biblioteket"
                             : filterMode == .active
                             ? "Inga pågående eller ongoing-spel hittades"
                             : "Inga fler spel att lägga till"
@@ -1487,7 +1578,7 @@ struct YearWrappedAddGamesSheet: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
-                        if filterMode == .active && !addableBaseGames.isEmpty {
+                        if filterMode != .all && !addableBaseGames.isEmpty {
                             Button("Visa alla spel i biblioteket (\(addableBaseGames.count))") {
                                 withAnimation {
                                     filterMode = .all
@@ -1505,6 +1596,9 @@ struct YearWrappedAddGamesSheet: View {
                     List {
                         ForEach(filteredGames) { game in
                             let isAdded = profile.isWrappedGame(game.id, forYear: year)
+                            let isGoty = profile.getGoty(forYear: year) == game.id
+                            let relYear = releaseYear(for: game)
+
                             Button {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
@@ -1535,10 +1629,21 @@ struct YearWrappedAddGamesSheet: View {
                                     }
 
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(game.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
+                                        HStack(spacing: 5) {
+                                            Text(game.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+
+                                            if isGoty {
+                                                Text("👑 GOTY")
+                                                    .font(.system(size: 8.5, weight: .black))
+                                                    .foregroundStyle(.black)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(Color.amber, in: Capsule())
+                                            }
+                                        }
 
                                         HStack(spacing: 6) {
                                             HStack(spacing: 3) {
@@ -1564,6 +1669,12 @@ struct YearWrappedAddGamesSheet: View {
                                                 .padding(.horizontal, 5.5)
                                                 .padding(.vertical, 2)
                                                 .background(Color.indigo.opacity(0.14), in: Capsule())
+                                            }
+
+                                            if filterMode != .releasedInYear, let ry = relYear {
+                                                Text(String(ry))
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(.secondary)
                                             }
 
                                             if let r = game.rating, r > 0 {

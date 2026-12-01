@@ -303,6 +303,25 @@ final class ProfileStore: ObservableObject {
         wrappedGamesByYear[yearKey] = current
     }
 
+    func addWrappedGames(_ gameIds: [UUID], forYear year: Int) {
+        guard !gameIds.isEmpty else { return }
+        let yearKey = String(year)
+        var current = wrappedGamesByYear[yearKey] ?? []
+        var existingLower = Set(current.map { $0.lowercased() })
+        var changed = false
+        for id in gameIds {
+            let lower = id.uuidString.lowercased()
+            if !existingLower.contains(lower) {
+                current.append(id.uuidString)
+                existingLower.insert(lower)
+                changed = true
+            }
+        }
+        if changed {
+            wrappedGamesByYear[yearKey] = current
+        }
+    }
+
     func removeWrappedGame(_ gameId: UUID, forYear year: Int) {
         let yearKey = String(year)
         let lower = gameId.uuidString.lowercased()

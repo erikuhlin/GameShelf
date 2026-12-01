@@ -29,6 +29,8 @@ final class ProfileStore: ObservableObject {
         static let gamerBio = "profile.gamerBio"
         static let playstyle = "profile.playstyle"
         static let gotyByYear = "profile.gotyByYear"
+        static let wrappedGamesByYear = "profile.wrappedGamesByYear"
+        static let wrappedOrderByYear = "profile.wrappedOrderByYear"
     }
 
     static let defaultBirthdate: Date = Calendar.current.date(byAdding: .year, value: -25, to: Date()) ?? Date()
@@ -223,10 +225,35 @@ final class ProfileStore: ObservableObject {
         }
     }
 
+    @Published var wrappedGamesByYear: [String: [String]] {
+        didSet {
+            if wrappedGamesByYear != oldValue {
+                UserDefaults.standard.set(wrappedGamesByYear, forKey: currentKey(Keys.wrappedGamesByYear))
+                syncToRemote()
+            }
+        }
+    }
+
+    @Published var wrappedOrderByYear: [String: [String]] {
+        didSet {
+            if wrappedOrderByYear != oldValue {
+                UserDefaults.standard.set(wrappedOrderByYear, forKey: currentKey(Keys.wrappedOrderByYear))
+                syncToRemote()
+            }
+        }
+    }
+
     func setGoty(gameId: UUID?, forYear year: Int) {
         let yearKey = String(year)
         if let gameId = gameId {
             gotyByYear[yearKey] = gameId.uuidString
+            // Om användaren redan har en manuell ordning, flytta GOTY till plats #1 så de hålls synkade
+            if var order = wrappedOrderByYear[yearKey], !order.isEmpty {
+                let lower = gameId.uuidString.lowercased()
+                order.removeAll { $0.lowercased() == lower }
+                order.insert(gameId.uuidString, at: 0)
+                wrappedOrderByYear[yearKey] = order
+            }
         } else {
             gotyByYear.removeValue(forKey: yearKey)
         }
@@ -237,6 +264,90 @@ final class ProfileStore: ObservableObject {
             return nil
         }
         return uuid
+    }
+
+    func getWrappedOrder(forYear year: Int) -> [UUID] {
+        let raw = wrappedOrderByYear[String(year)] ?? []
+        return raw.compactMap { UUID(uuidString: $0) }
+    }
+
+    func hasWrappedOrder(forYear year: Int) -> Bool {
+        !(wrappedOrderByYear[String(year)] ?? []).isEmpty
+    }
+
+    func setWrappedOrder(_ gameIDs: [UUID], forYear year: Int, syncGotyWithFirst: Bool = true) {
+        let yearKey = String(year)
+        if gameIDs.isEmpty {
+            wrappedOrderByYear.removeValue(forKey: yearKey)
+        } else {
+            wrappedOrderByYear[yearKey] = gameIDs.map(\.uuidString)
+            if syncGotyWithFirst, let first = gameIDs.first {
+                gotyByYear[yearKey] = first.uuidString
+            }
+        }
+    }
+
+    func clearWrappedOrder(forYear year: Int) {
+        wrappedOrderByYear.removeValue(forKey: String(year))
+    }
+
+    func getWrappedGameIDs(forYear year: Int) -> [UUID] {
+        let raw = wrappedGamesByYear[String(year)] ?? []
+        return raw.compactMap { UUID(uuidString: $0) }
+    }
+
+    func isWrappedGame(_ gameId: UUID, forYear year: Int) -> Bool {
+        let lower = gameId.uuidString.lowercased()
+        return (wrappedGamesByYear[String(year)] ?? []).contains { $0.lowercased() == lower }
+    }
+
+    func addWrappedGame(_ gameId: UUID, forYear year: Int) {
+        let yearKey = String(year)
+        let lower = gameId.uuidString.lowercased()
+        var current = wrappedGamesByYear[yearKey] ?? []
+        guard !current.contains(where: { $0.lowercased() == lower }) else { return }
+        current.append(gameId.uuidString)
+        wrappedGamesByYear[yearKey] = current
+    }
+
+    func removeWrappedGame(_ gameId: UUID, forYear year: Int) {
+        let yearKey = String(year)
+        let lower = gameId.uuidString.lowercased()
+        var current = wrappedGamesByYear[yearKey] ?? []
+        current.removeAll { $0.lowercased() == lower }
+        if current.isEmpty {
+            wrappedGamesByYear.removeValue(forKey: yearKey)
+        } else {
+            wrappedGamesByYear[yearKey] = current
+        }
+
+        // Ta även bort från eventuell manuell rangordning och uppdatera GOTY om spelet låg som #1
+        var nextFirstID: String? = nil
+        if var order = wrappedOrderByYear[yearKey] {
+            order.removeAll { $0.lowercased() == lower }
+            if order.isEmpty {
+                wrappedOrderByYear.removeValue(forKey: yearKey)
+            } else {
+                wrappedOrderByYear[yearKey] = order
+                nextFirstID = order.first
+            }
+        }
+
+        if gotyByYear[yearKey]?.lowercased() == lower {
+            if let next = nextFirstID {
+                gotyByYear[yearKey] = next
+            } else {
+                gotyByYear.removeValue(forKey: yearKey)
+            }
+        }
+    }
+
+    func toggleWrappedGame(_ gameId: UUID, forYear year: Int) {
+        if isWrappedGame(gameId, forYear: year) {
+            removeWrappedGame(gameId, forYear: year)
+        } else {
+            addWrappedGame(gameId, forYear: year)
+        }
     }
 
     init() {
@@ -255,6 +366,8 @@ final class ProfileStore: ObservableObject {
         self.gamerBio = Self.defaultGamerBio
         self.playstyle = Self.defaultPlaystyle
         self.gotyByYear = [:]
+        self.wrappedGamesByYear = [:]
+        self.wrappedOrderByYear = [:]
 
         loadProfile(for: ProfileManager.shared.activeProfileId)
 
@@ -321,6 +434,8 @@ final class ProfileStore: ObservableObject {
         self.gamerBio = stringVal(Keys.gamerBio, defaultVal: Self.defaultGamerBio)
         self.playstyle = Set(arrayVal(Keys.playstyle, defaultVal: Array(Self.defaultPlaystyle)))
         self.gotyByYear = UserDefaults.standard.dictionary(forKey: currentKey(Keys.gotyByYear, profileId: profileId)) as? [String: String] ?? [:]
+        self.wrappedGamesByYear = UserDefaults.standard.dictionary(forKey: currentKey(Keys.wrappedGamesByYear, profileId: profileId)) as? [String: [String]] ?? [:]
+        self.wrappedOrderByYear = UserDefaults.standard.dictionary(forKey: currentKey(Keys.wrappedOrderByYear, profileId: profileId)) as? [String: [String]] ?? [:]
     }
 
     public func importAndSyncProfile(userId: UUID) async {
@@ -344,6 +459,8 @@ final class ProfileStore: ObservableObject {
                         if let bio = prefs.gamerBio { self.gamerBio = bio }
                         if let ps = prefs.playstyle { self.playstyle = Set(ps) }
                         if let gy = prefs.gotyByYear { self.gotyByYear = gy }
+                        if let wg = prefs.wrappedGamesByYear { self.wrappedGamesByYear = wg }
+                        if let wo = prefs.wrappedOrderByYear { self.wrappedOrderByYear = wo }
                     }
 
                     UserDefaults.standard.set(self.username, forKey: currentKey(Keys.username, profileId: userId))
@@ -358,6 +475,8 @@ final class ProfileStore: ObservableObject {
                     UserDefaults.standard.set(self.gamerBio, forKey: currentKey(Keys.gamerBio, profileId: userId))
                     UserDefaults.standard.set(Array(self.playstyle), forKey: currentKey(Keys.playstyle, profileId: userId))
                     UserDefaults.standard.set(self.gotyByYear, forKey: currentKey(Keys.gotyByYear, profileId: userId))
+                    UserDefaults.standard.set(self.wrappedGamesByYear, forKey: currentKey(Keys.wrappedGamesByYear, profileId: userId))
+                    UserDefaults.standard.set(self.wrappedOrderByYear, forKey: currentKey(Keys.wrappedOrderByYear, profileId: userId))
                     ProfileManager.shared.updateActiveProfile(name: self.username, avatarType: self.avatarType)
                 }
             }
@@ -379,8 +498,8 @@ final class ProfileStore: ObservableObject {
         Task { [weak self] in
             guard let self = self else { return }
             let userId = await MainActor.run { SupabaseAuthManager.shared.persistentUserId }
-            let (uName, aType, aAge, pPlatforms, fGenres, pPlayFor, fGameIDs, gGoal, tGameIDs, pMood, gBio, pStyle, gGoty) = await MainActor.run {
-                (self.username, self.avatarType, self.age, Array(self.platforms), Array(self.favoriteGenres), Array(self.playFor), self.favoriteGameIDs, self.annualGamingGoal, self.targetGameIDs, self.playingMood, self.gamerBio, Array(self.playstyle), self.gotyByYear)
+            let (uName, aType, aAge, pPlatforms, fGenres, pPlayFor, fGameIDs, gGoal, tGameIDs, pMood, gBio, pStyle, gGoty, gWrapped, gOrder) = await MainActor.run {
+                (self.username, self.avatarType, self.age, Array(self.platforms), Array(self.favoriteGenres), Array(self.playFor), self.favoriteGameIDs, self.annualGamingGoal, self.targetGameIDs, self.playingMood, self.gamerBio, Array(self.playstyle), self.gotyByYear, self.wrappedGamesByYear, self.wrappedOrderByYear)
             }
             let prefs = SupabaseSyncService.ProfilePreferencesData(
                 age: aAge,
@@ -394,7 +513,9 @@ final class ProfileStore: ObservableObject {
                 playingMood: pMood,
                 gamerBio: gBio,
                 playstyle: pStyle,
-                gotyByYear: gGoty
+                gotyByYear: gGoty,
+                wrappedGamesByYear: gWrapped,
+                wrappedOrderByYear: gOrder
             )
             try? await SupabaseSyncService.shared.upsertProfile(
                 userId: userId,
@@ -439,6 +560,14 @@ final class ProfileStore: ObservableObject {
                         if let gy = prefs.gotyByYear {
                             self.gotyByYear = gy
                             UserDefaults.standard.set(gy, forKey: currentKey(Keys.gotyByYear, profileId: userId))
+                        }
+                        if let wg = prefs.wrappedGamesByYear {
+                            self.wrappedGamesByYear = wg
+                            UserDefaults.standard.set(wg, forKey: currentKey(Keys.wrappedGamesByYear, profileId: userId))
+                        }
+                        if let wo = prefs.wrappedOrderByYear {
+                            self.wrappedOrderByYear = wo
+                            UserDefaults.standard.set(wo, forKey: currentKey(Keys.wrappedOrderByYear, profileId: userId))
                         }
                     }
                 }

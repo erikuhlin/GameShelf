@@ -4,18 +4,26 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Game } from '@/types/game';
 import { UserProfile } from '@/types/profile';
 import {
+  isMultiplayerOrOngoing,
+  getStatusDisplayTitle,
+  getStatusColor,
+} from '@/lib/statusHelper';
+import {
   X,
-  Trophy,
   Crown,
   Star,
-  Clock,
-  Sparkles,
   Share2,
   Check,
-  Gamepad2,
-  Calendar,
-  Layers,
+  Plus,
+  Search,
+  ArrowLeft,
+  Infinity as InfinityIcon,
+  Trash2,
+  GripVertical,
+  ChevronUp,
   ChevronDown,
+  ArrowUpDown,
+  RotateCcw,
 } from 'lucide-react';
 
 interface YearWrappedModalProps {
@@ -25,6 +33,12 @@ interface YearWrappedModalProps {
   profile: UserProfile | null;
   onUpdateProfile: (updated: UserProfile) => void;
   initialYear?: number;
+}
+
+function isOngoingOrActive(game: Game): boolean {
+  if (game.status === 'playing' || game.status === 'paused') return true;
+  if (game.play_types?.includes('ongoing')) return true;
+  return false;
 }
 
 export function YearWrappedModal({
@@ -38,14 +52,40 @@ export function YearWrappedModal({
   const currentYear = new Date().getFullYear();
   const defaultYear = new Date().getMonth() === 0 ? currentYear - 1 : currentYear;
   const [selectedYear, setSelectedYear] = useState<number>(initialYear || defaultYear);
-  const [showStoryPreview, setShowStoryPreview] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  // Lägg till pågående / ongoing spel-väljare
+  const [showAddGamesPicker, setShowAddGamesPicker] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerFilter, setPickerFilter] = useState<'active' | 'all'>('active');
+
+  // Manuell rangordning av årets spel (plats #1 blir automatiskt GOTY)
+  const [isReordering, setIsReordering] = useState(false);
+  const [draggedGameId, setDraggedGameId] = useState<string | null>(null);
+  const [dragOverGameId, setDragOverGameId] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialYear) {
       setSelectedYear(initialYear);
     }
   }, [initialYear, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setShowAddGamesPicker(false);
+      setPickerSearch('');
+      setPickerFilter('active');
+      setIsReordering(false);
+      setDraggedGameId(null);
+      setDragOverGameId(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    setIsReordering(false);
+    setDraggedGameId(null);
+    setDragOverGameId(null);
+  }, [selectedYear]);
 
   // Samla alla tillgängliga år
   const availableYears = useMemo(() => {
@@ -58,8 +98,16 @@ export function YearWrappedModal({
         if (!isNaN(y)) years.add(y);
       }
     });
+    Object.keys(profile?.gotyByYear || {}).forEach((k) => {
+      const y = Number(k);
+      if (!isNaN(y) && y > 1990) years.add(y);
+    });
+    Object.keys(profile?.wrappedGamesByYear || {}).forEach((k) => {
+      const y = Number(k);
+      if (!isNaN(y) && y > 1990) years.add(y);
+    });
     return Array.from(years).sort((a, b) => b - a);
-  }, [games, currentYear]);
+  }, [games, currentYear, profile?.gotyByYear, profile?.wrappedGamesByYear]);
 
   // Spel som avklarats under det valda året
   const yearCompletedGames = useMemo(() => {
@@ -74,75 +122,321 @@ export function YearWrappedModal({
     });
   }, [games, selectedYear]);
 
-  // Kandidater för GOTY (om inga är datumförsedda för året, visa alla genomspelade)
-  const candidateGames = useMemo(() => {
-    if (yearCompletedGames.length > 0) return yearCompletedGames;
-    return games.filter((g) => g.status === 'completed');
-  }, [yearCompletedGames, games]);
+  const yearCompletedIdSet = useMemo(() => {
+    return new Set(yearCompletedGames.map((g) => g.id.toLowerCase()));
+  }, [yearCompletedGames]);
 
-  // Krönt GOTY för valt år
+  // Manuellt tillagda spel (pågående / ongoing / oavslutade) för det valda året
+  const addedIdsForYear = useMemo(() => {
+    const raw = profile?.wrappedGamesByYear?.[String(selectedYear)] || [];
+    return new Set(raw.map((id) => id.toLowerCase()));
+  }, [profile?.wrappedGamesByYear, selectedYear]);
+
+  const yearAddedGames = useMemo(() => {
+    return games.filter(
+      (g) =>
+        !yearCompletedIdSet.has(g.id.toLowerCase()) &&
+        (addedIdsForYear.has(g.id.toLowerCase()) ||
+          (g.igdb_id && addedIdsForYear.has(String(g.igdb_id))))
+    );
+  }, [games, yearCompletedIdSet, addedIdsForYear]);
+
+  // Alla spel i årets Spelår (avklarade detta år + tillagda pågående/ongoing)
+  const yearAllGames = useMemo(() => {
+    return [...yearCompletedGames, ...yearAddedGames];
+  }, [yearCompletedGames, yearAddedGames]);
+
+  // Kandidater för GOTY (årets klara + tillagda pågående; om helt tomt, fallback till alla genomspelade)
+  const candidateGames = useMemo(() => {
+    if (yearAllGames.length > 0) return yearAllGames;
+    return games.filter((g) => g.status === 'completed');
+  }, [yearAllGames, games]);
+
+  // Krönt GOTY för valt år (skiftlägesokänslig matchning för synk med iOS)
   const crownedGotyGame = useMemo(() => {
     const gotyId = profile?.gotyByYear?.[String(selectedYear)];
     if (!gotyId) return null;
-    return games.find((g) => g.id === gotyId || String(g.igdb_id) === gotyId) || null;
+    const lower = gotyId.toLowerCase();
+    return (
+      games.find(
+        (g) => g.id.toLowerCase() === lower || (g.igdb_id && String(g.igdb_id) === gotyId)
+      ) || null
+    );
   }, [profile, selectedYear, games]);
 
-  // Total speltid (timmar)
+  // Manuellt sparad rangordning för valt år
+  const customOrderForYear = useMemo(() => {
+    return profile?.wrappedOrderByYear?.[String(selectedYear)] || [];
+  }, [profile?.wrappedOrderByYear, selectedYear]);
+
+  const hasCustomOrder = customOrderForYear.length > 0;
+
+  // Sorterad lista över alla spel i Spelåret (manuell ordning om satt, annars GOTY först -> betyg -> titel)
+  const sortedYearGames = useMemo(() => {
+    if (customOrderForYear.length > 0) {
+      const orderIndex = new Map<string, number>();
+      customOrderForYear.forEach((id, idx) => {
+        const lower = id.toLowerCase();
+        if (!orderIndex.has(lower)) {
+          orderIndex.set(lower, idx);
+        }
+      });
+
+      return [...yearAllGames].sort((a, b) => {
+        const idxA = orderIndex.get(a.id.toLowerCase());
+        const idxB = orderIndex.get(b.id.toLowerCase());
+        if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+        if (idxA !== undefined) return -1;
+        if (idxB !== undefined) return 1;
+
+        const rA = a.rating || 0;
+        const rB = b.rating || 0;
+        if (rA !== rB) return rB - rA;
+
+        return a.title.localeCompare(b.title, 'sv');
+      });
+    }
+
+    return [...yearAllGames].sort((a, b) => {
+      const aGoty = crownedGotyGame && a.id.toLowerCase() === crownedGotyGame.id.toLowerCase() ? 1 : 0;
+      const bGoty = crownedGotyGame && b.id.toLowerCase() === crownedGotyGame.id.toLowerCase() ? 1 : 0;
+      if (aGoty !== bGoty) return bGoty - aGoty;
+
+      const rA = a.rating || 0;
+      const rB = b.rating || 0;
+      if (rA !== rB) return rB - rA;
+
+      return a.title.localeCompare(b.title, 'sv');
+    });
+  }, [yearAllGames, crownedGotyGame, customOrderForYear]);
+
+  // Valbara spel för "Lägg till pågående / ongoing" (exkluderar redan klara detta år)
+  const addableBaseGames = useMemo(() => {
+    return games.filter((g) => !yearCompletedIdSet.has(g.id.toLowerCase()));
+  }, [games, yearCompletedIdSet]);
+
+  const activeAddableCount = useMemo(() => {
+    return addableBaseGames.filter(isOngoingOrActive).length;
+  }, [addableBaseGames]);
+
+  const pickerGames = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    const base =
+      pickerFilter === 'active'
+        ? addableBaseGames.filter(isOngoingOrActive)
+        : addableBaseGames;
+
+    const filtered = q
+      ? base.filter((g) => g.title.toLowerCase().includes(q))
+      : base;
+
+    return [...filtered].sort((a, b) => {
+      // Redan tillagda längst upp
+      const aAdded = addedIdsForYear.has(a.id.toLowerCase()) ? 1 : 0;
+      const bAdded = addedIdsForYear.has(b.id.toLowerCase()) ? 1 : 0;
+      if (aAdded !== bAdded) return bAdded - aAdded;
+
+      // Prioritera Spelar nu > Ongoing > Pausat > Övriga
+      const rank = (g: Game) => {
+        if (g.status === 'playing') return 0;
+        if (g.play_types?.includes('ongoing')) return 1;
+        if (g.status === 'paused') return 2;
+        if (g.status === 'abandoned') return 3;
+        return 4;
+      };
+      const rankDiff = rank(a) - rank(b);
+      if (rankDiff !== 0) return rankDiff;
+
+      const rDiff = (b.rating || 0) - (a.rating || 0);
+      if (rDiff !== 0) return rDiff;
+
+      return a.title.localeCompare(b.title, 'sv');
+    });
+  }, [addableBaseGames, pickerFilter, pickerSearch, addedIdsForYear]);
+
+  // Total speltid (timmar): klara spel räknar max(loggat, estimerat), tillagda räknar endast loggad tid
   const totalYearHours = useMemo(() => {
-    return yearCompletedGames.reduce((acc, g) => {
+    const completedHours = yearCompletedGames.reduce((acc, g) => {
       const hours = Math.max(g.hours_played || 0, g.estimated_hours || 0);
       return acc + hours;
     }, 0);
-  }, [yearCompletedGames]);
+    const addedHours = yearAddedGames.reduce((acc, g) => {
+      return acc + (g.hours_played || 0);
+    }, 0);
+    return Math.round(completedHours + addedHours);
+  }, [yearCompletedGames, yearAddedGames]);
 
-  // Snittbetyg
+  // Snittbetyg över alla betygsatta spel i Spelåret
   const averageYearRating = useMemo(() => {
-    const rated = yearCompletedGames.filter((g) => g.rating && g.rating > 0);
+    const rated = yearAllGames.filter((g) => g.rating && g.rating > 0);
     if (rated.length === 0) return null;
     const sum = rated.reduce((acc, g) => acc + (g.rating || 0), 0);
     return (sum / rated.length).toFixed(1);
-  }, [yearCompletedGames]);
+  }, [yearAllGames]);
 
   // Toppgenre
   const topGenre = useMemo(() => {
     const counts: Record<string, number> = {};
-    yearCompletedGames.forEach((g) => {
+    yearAllGames.forEach((g) => {
       g.genres?.forEach((genre) => {
         counts[genre] = (counts[genre] || 0) + 1;
       });
     });
     const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
     return sorted[0]?.[0] || null;
-  }, [yearCompletedGames]);
+  }, [yearAllGames]);
 
   // Topp-plattform
   const topPlatform = useMemo(() => {
     const counts: Record<string, number> = {};
-    yearCompletedGames.forEach((g) => {
+    yearAllGames.forEach((g) => {
       g.platforms?.forEach((p) => {
         counts[p] = (counts[p] || 0) + 1;
       });
     });
     const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
     return sorted[0]?.[0] || null;
-  }, [yearCompletedGames]);
+  }, [yearAllGames]);
 
   if (!isOpen) return null;
 
-  const handleSelectGoty = (game: Game) => {
+  const yearKey = String(selectedYear);
+
+  const applyCustomOrder = (orderedGames: Game[]) => {
     if (!profile) return;
-    const currentMap = { ...(profile.gotyByYear || {}) };
-    currentMap[String(selectedYear)] = game.id;
+    const ids = orderedGames.map((g) => g.id);
+    const nextOrderMap: Record<string, string[]> = { ...(profile.wrappedOrderByYear || {}) };
+    const nextGotyMap: Record<string, string> = { ...(profile.gotyByYear || {}) };
+
+    if (ids.length > 0) {
+      nextOrderMap[yearKey] = ids;
+      // Plats #1 blir automatiskt Game of the Year
+      nextGotyMap[yearKey] = ids[0];
+    } else {
+      delete nextOrderMap[yearKey];
+    }
+
     onUpdateProfile({
       ...profile,
-      gotyByYear: currentMap,
+      wrappedOrderByYear: nextOrderMap,
+      gotyByYear: nextGotyMap,
+    });
+  };
+
+  const handleMoveGame = (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= sortedYearGames.length ||
+      toIndex >= sortedYearGames.length
+    ) {
+      return;
+    }
+    const next = [...sortedYearGames];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    applyCustomOrder(next);
+  };
+
+  const handleResetOrder = () => {
+    if (!profile) return;
+    const nextOrderMap: Record<string, string[]> = { ...(profile.wrappedOrderByYear || {}) };
+    delete nextOrderMap[yearKey];
+    onUpdateProfile({
+      ...profile,
+      wrappedOrderByYear: nextOrderMap,
+    });
+  };
+
+  const handleToggleWrappedGame = (game: Game) => {
+    if (!profile) return;
+    const currentMap: Record<string, string[]> = { ...(profile.wrappedGamesByYear || {}) };
+    const existing = currentMap[yearKey] ? [...currentMap[yearKey]] : [];
+    const lower = game.id.toLowerCase();
+    const idx = existing.findIndex((id) => id.toLowerCase() === lower);
+    const isRemoving = idx >= 0;
+
+    if (isRemoving) {
+      existing.splice(idx, 1);
+    } else {
+      existing.push(game.id);
+    }
+
+    if (existing.length > 0) {
+      currentMap[yearKey] = existing;
+    } else {
+      delete currentMap[yearKey];
+    }
+
+    let nextOrderMap = profile.wrappedOrderByYear;
+    let nextGotyMap = profile.gotyByYear;
+
+    if (isRemoving) {
+      const remainingGames = sortedYearGames.filter((g) => g.id.toLowerCase() !== lower);
+      if (profile.wrappedOrderByYear?.[yearKey]) {
+        nextOrderMap = { ...(profile.wrappedOrderByYear || {}) };
+        const filteredOrder = nextOrderMap[yearKey].filter((id) => id.toLowerCase() !== lower);
+        if (filteredOrder.length > 0) {
+          nextOrderMap[yearKey] = filteredOrder;
+        } else {
+          delete nextOrderMap[yearKey];
+        }
+      }
+
+      if (profile.gotyByYear?.[yearKey]?.toLowerCase() === lower) {
+        nextGotyMap = { ...(profile.gotyByYear || {}) };
+        if (hasCustomOrder && remainingGames.length > 0) {
+          nextGotyMap[yearKey] = remainingGames[0].id;
+        } else {
+          delete nextGotyMap[yearKey];
+        }
+      }
+    }
+
+    onUpdateProfile({
+      ...profile,
+      wrappedGamesByYear: currentMap,
+      wrappedOrderByYear: nextOrderMap,
+      gotyByYear: nextGotyMap,
+    });
+  };
+
+  const handleSelectGoty = (game: Game) => {
+    if (!profile) return;
+    const currentGotyMap = { ...(profile.gotyByYear || {}) };
+    currentGotyMap[yearKey] = game.id;
+
+    // Om spelet inte är avklarat detta år, se till att det också ligger med i årets Spelår-lista
+    let nextWrappedMap = profile.wrappedGamesByYear;
+    const lower = game.id.toLowerCase();
+    if (!yearCompletedIdSet.has(lower) && !addedIdsForYear.has(lower)) {
+      nextWrappedMap = { ...(profile.wrappedGamesByYear || {}) };
+      const existing = nextWrappedMap[yearKey] ? [...nextWrappedMap[yearKey]] : [];
+      existing.push(game.id);
+      nextWrappedMap[yearKey] = existing;
+    }
+
+    // Håll manuell rangordning synkad så att korat GOTY alltid hamnar som #1
+    let nextOrderMap = profile.wrappedOrderByYear;
+    if (customOrderForYear.length > 0) {
+      nextOrderMap = { ...(profile.wrappedOrderByYear || {}) };
+      const baseIds = sortedYearGames.map((g) => g.id).filter((id) => id.toLowerCase() !== lower);
+      nextOrderMap[yearKey] = [game.id, ...baseIds];
+    }
+
+    onUpdateProfile({
+      ...profile,
+      gotyByYear: currentGotyMap,
+      wrappedGamesByYear: nextWrappedMap,
+      wrappedOrderByYear: nextOrderMap,
     });
   };
 
   const handleRemoveGoty = () => {
     if (!profile) return;
     const currentMap = { ...(profile.gotyByYear || {}) };
-    delete currentMap[String(selectedYear)];
+    delete currentMap[yearKey];
     onUpdateProfile({
       ...profile,
       gotyByYear: currentMap,
@@ -150,9 +444,11 @@ export function YearWrappedModal({
   };
 
   const handleCopyStoryText = () => {
+    const addedSuffix =
+      yearAddedGames.length > 0 ? ` (+${yearAddedGames.length} pågående/ongoing)` : '';
     const text = `🏆 Mitt Spelår ${selectedYear} Wrapped på Gameshelf!\n👑 Årets Spel (GOTY): ${
       crownedGotyGame ? crownedGotyGame.title : 'Ej vald än'
-    }\n🎮 Genomspelade: ${yearCompletedGames.length} spel\n⏱️ Total speltid: ${
+    }\n🎮 Genomspelade: ${yearCompletedGames.length} spel${addedSuffix}\n⏱️ Total speltid: ${
       totalYearHours > 0 ? totalYearHours + ' timmar' : '—'
     }\n⭐ Snittbetyg: ${averageYearRating ? averageYearRating + '/10' : '—'}\n#Gameshelf #GOTY #SpelåretWrapped`;
 
@@ -161,223 +457,770 @@ export function YearWrappedModal({
     setTimeout(() => setCopiedLink(false), 2500);
   };
 
+  const renderStatusPill = (game: Game, compact = false) => {
+    const isCompletedThisYear = yearCompletedIdSet.has(game.id.toLowerCase());
+    const isMulti = isMultiplayerOrOngoing(game);
+    const label = isCompletedThisYear
+      ? getStatusDisplayTitle('completed', isMulti)
+      : getStatusDisplayTitle(game.status, isMulti);
+    const colors = getStatusColor(isCompletedThisYear ? 'completed' : game.status);
+    const isOngoing = Boolean(game.play_types?.includes('ongoing'));
+
+    return (
+      <div className="flex items-center gap-1 flex-wrap">
+        <span
+          className={`inline-flex items-center gap-1 rounded-md border font-bold ${colors.bg} ${colors.border} ${colors.text} ${
+            compact ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-0.5 text-[10px]'
+          }`}
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${colors.indicator}`} />
+          {label}
+        </span>
+        {isOngoing && !isCompletedThisYear && (
+          <span
+            className={`inline-flex items-center gap-0.5 rounded-md bg-indigo-950/80 border border-indigo-500/40 text-indigo-300 font-bold ${
+              compact ? 'px-1.5 py-0.5 text-[9px]' : 'px-1.5 py-0.5 text-[10px]'
+            }`}
+          >
+            <InfinityIcon className="w-2.5 h-2.5" />
+            <span>Ongoing</span>
+          </span>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
       <div className="relative w-full max-w-2xl bg-[#121318] border border-amber-500/30 rounded-3xl shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
         {/* Header med årsväljare */}
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-white/10 bg-gradient-to-r from-amber-500/15 via-transparent to-amber-500/10 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-xl shadow-md">
-              👑
-            </div>
-            <div>
-              <div className="text-[10px] font-black tracking-widest text-amber-400 uppercase">
-                Spelåret Wrapped
+          {showAddGamesPicker ? (
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setShowAddGamesPicker(false)}
+                className="w-9 h-9 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center transition shrink-0 cursor-pointer"
+                title="Tillbaka till Spelåret"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <div className="text-[10px] font-black tracking-widest text-amber-400 uppercase">
+                  Spelåret {selectedYear}
+                </div>
+                <h2 className="text-base sm:text-lg font-extrabold text-white truncate">
+                  Lägg till pågående & ongoing spel
+                </h2>
               </div>
-              <h2 className="text-lg sm:text-xl font-extrabold text-white">
-                Game of the Year & Sammanfattning
-              </h2>
             </div>
-          </div>
+          ) : (
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-xl shadow-md">
+                👑
+              </div>
+              <div>
+                <div className="text-[10px] font-black tracking-widest text-amber-400 uppercase">
+                  Spelåret Wrapped
+                </div>
+                <h2 className="text-lg sm:text-xl font-extrabold text-white">
+                  Game of the Year & Sammanfattning
+                </h2>
+              </div>
+            </div>
+          )}
 
-          <div className="flex items-center gap-2">
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="bg-zinc-900 border border-amber-500/40 text-amber-300 font-bold text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:border-amber-400 cursor-pointer"
-            >
-              {availableYears.map((y) => (
-                <option key={y} value={y}>
-                  År {y}
-                </option>
-              ))}
-            </select>
+          <div className="flex items-center gap-2 shrink-0">
+            {!showAddGamesPicker && (
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                className="bg-zinc-900 border border-amber-500/40 text-amber-300 font-bold text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:border-amber-400 cursor-pointer"
+              >
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>
+                    År {y}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <button
+              type="button"
               onClick={onClose}
-              className="w-8 h-8 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition"
+              className="w-8 h-8 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Modal Scroll Content */}
-        <div className="p-4 sm:p-6 space-y-6 overflow-y-auto">
-          {/* 1. KORA GOTY KORT */}
-          <div className="rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-amber-500/10 via-zinc-900/90 to-amber-950/20 border border-amber-500/30 relative">
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-2">
-                <span className="text-base">👑</span>
-                <h3 className="font-extrabold text-sm sm:text-base text-white">
-                  Ditt Game of the Year {selectedYear}
-                </h3>
+        {showAddGamesPicker ? (
+          /* VÄLJARE FÖR ATT LÄGGA TILL PÅGÅENDE / ONGOING SPEL */
+          <div className="flex flex-col flex-1 min-h-0">
+            <div className="p-4 sm:px-6 border-b border-white/10 space-y-3 bg-zinc-950/40 shrink-0">
+              <p className="text-xs text-zinc-300">
+                Välj pågående, löpande (ongoing) eller andra spel du vill ha med i ditt Spelår{' '}
+                <span className="font-bold text-amber-300">{selectedYear}</span> — så hamnar de på
+                årets lista och kan koras till Game of the Year.
+              </p>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={pickerSearch}
+                    onChange={(e) => setPickerSearch(e.target.value)}
+                    placeholder="Sök spel i ditt bibliotek..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/50"
+                  />
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPickerFilter('active')}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      pickerFilter === 'active'
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    Pågående & Ongoing ({activeAddableCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPickerFilter('all')}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      pickerFilter === 'all'
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    Alla spel ({addableBaseGames.length})
+                  </button>
+                </div>
               </div>
-              {crownedGotyGame && (
-                <button
-                  onClick={handleRemoveGoty}
-                  className="text-[11px] font-bold text-amber-400 hover:text-amber-300 transition"
-                >
-                  Byt vinnare
-                </button>
+            </div>
+
+            <div className="p-4 sm:px-6 overflow-y-auto flex-1 space-y-2">
+              {pickerGames.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-zinc-900/60 border border-zinc-800 text-center space-y-2">
+                  <p className="text-xs text-zinc-400">
+                    {pickerSearch.trim()
+                      ? `Inga spel matchade "${pickerSearch}".`
+                      : pickerFilter === 'active'
+                      ? 'Inga pågående, pausade eller ongoing-spel hittades i ditt bibliotek.'
+                      : 'Inga fler spel att lägga till.'}
+                  </p>
+                  {pickerFilter === 'active' && addableBaseGames.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPickerFilter('all')}
+                      className="text-xs font-bold text-amber-400 hover:text-amber-300 underline cursor-pointer"
+                    >
+                      Visa alla spel i biblioteket ({addableBaseGames.length})
+                    </button>
+                  )}
+                </div>
+              ) : (
+                pickerGames.map((game) => {
+                  const isAdded = addedIdsForYear.has(game.id.toLowerCase());
+                  return (
+                    <div
+                      key={game.id}
+                      onClick={() => handleToggleWrappedGame(game)}
+                      className={`flex items-center gap-3 p-2.5 rounded-xl border transition cursor-pointer ${
+                        isAdded
+                          ? 'bg-amber-500/10 border-amber-500/40'
+                          : 'bg-zinc-900/70 border-zinc-800/80 hover:border-zinc-700 hover:bg-zinc-900'
+                      }`}
+                    >
+                      <div className="w-10 h-14 rounded-lg overflow-hidden bg-zinc-800 shrink-0">
+                        {game.cover_url ? (
+                          <img
+                            src={game.cover_url}
+                            alt={game.title}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-zinc-600 text-sm">
+                            🎮
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="font-bold text-sm text-white truncate">{game.title}</div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {renderStatusPill(game, true)}
+                          {game.rating && game.rating > 0 ? (
+                            <span className="text-[11px] font-bold text-amber-400 flex items-center gap-0.5">
+                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                              {game.rating}/10
+                            </span>
+                          ) : null}
+                          {game.hours_played && game.hours_played > 0 ? (
+                            <span className="text-[11px] text-zinc-400">
+                              {Math.round(game.hours_played)}h spelat
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleWrappedGame(game);
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
+                          isAdded
+                            ? 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
+                            : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700 border border-zinc-700'
+                        }`}
+                      >
+                        {isAdded ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Tillagd</span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Lägg till</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
 
-            {crownedGotyGame ? (
-              // Krönt vinnare
-              <div className="flex items-center gap-4 bg-zinc-950/60 p-3.5 rounded-xl border border-amber-500/40">
-                <div className="relative w-16 h-22 rounded-lg overflow-hidden bg-zinc-800 shrink-0 border border-amber-500/40 shadow-lg">
-                  {crownedGotyGame.cover_url ? (
-                    <img
-                      src={crownedGotyGame.cover_url}
-                      alt={crownedGotyGame.title}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-zinc-600">
-                      🎮
-                    </div>
-                  )}
-                  <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-amber-400 text-black text-[9px] font-black rounded shadow">
-                    1:A PLATS 👑
-                  </span>
+            <div className="p-4 sm:px-6 border-t border-white/10 bg-zinc-950/60 flex items-center justify-between gap-3 shrink-0">
+              <span className="text-xs text-zinc-400">
+                {yearAddedGames.length === 0
+                  ? `Inga extra spel tillagda för ${selectedYear}`
+                  : yearAddedGames.length === 1
+                  ? `1 tillagt spel i Spelåret ${selectedYear}`
+                  : `${yearAddedGames.length} tillagda spel i Spelåret ${selectedYear}`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAddGamesPicker(false)}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition cursor-pointer"
+              >
+                Klar
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* HUVUDVY: SPELÅRET WRAPPED */
+          <div className="p-4 sm:p-6 space-y-6 overflow-y-auto">
+            {/* 1. KORA GOTY KORT */}
+            <div className="rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-amber-500/10 via-zinc-900/90 to-amber-950/20 border border-amber-500/30 relative">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-base">👑</span>
+                  <h3 className="font-extrabold text-sm sm:text-base text-white truncate">
+                    Ditt Game of the Year {selectedYear}
+                  </h3>
                 </div>
+                {crownedGotyGame ? (
+                  <button
+                    type="button"
+                    onClick={handleRemoveGoty}
+                    className="text-[11px] font-bold text-amber-400 hover:text-amber-300 transition shrink-0 cursor-pointer"
+                  >
+                    Byt vinnare
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddGamesPicker(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[11px] font-bold text-amber-300 transition shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Lägg till pågående</span>
+                  </button>
+                )}
+              </div>
 
-                <div className="min-w-0 flex-1">
-                  <span className="text-[10px] font-black uppercase text-amber-400 tracking-wider">
-                    Årets Spel {selectedYear}
-                  </span>
-                  <h4 className="font-bold text-base text-white truncate">
-                    {crownedGotyGame.title}
-                  </h4>
-                  <div className="flex items-center gap-3 mt-1 text-xs">
-                    {crownedGotyGame.rating && (
-                      <span className="text-amber-400 font-bold flex items-center gap-1">
-                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                        {crownedGotyGame.rating} / 10
-                      </span>
+              {crownedGotyGame ? (
+                // Krönt vinnare
+                <div className="flex items-center gap-4 bg-zinc-950/60 p-3.5 rounded-xl border border-amber-500/40">
+                  <div className="relative w-16 h-22 rounded-lg overflow-hidden bg-zinc-800 shrink-0 border border-amber-500/40 shadow-lg">
+                    {crownedGotyGame.cover_url ? (
+                      <img
+                        src={crownedGotyGame.cover_url}
+                        alt={crownedGotyGame.title}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-zinc-600">
+                        🎮
+                      </div>
                     )}
-                    <span className="text-zinc-400 truncate">
-                      {crownedGotyGame.platforms?.slice(0, 2).join(', ')}
+                    <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-amber-400 text-black text-[9px] font-black rounded shadow">
+                      1:A PLATS 👑
                     </span>
                   </div>
+
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <span className="text-[10px] font-black uppercase text-amber-400 tracking-wider block">
+                      Årets Spel {selectedYear}
+                    </span>
+                    <h4 className="font-bold text-base text-white truncate">
+                      {crownedGotyGame.title}
+                    </h4>
+                    <div className="flex items-center gap-2.5 flex-wrap text-xs">
+                      {crownedGotyGame.rating && (
+                        <span className="text-amber-400 font-bold flex items-center gap-1">
+                          <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                          {crownedGotyGame.rating} / 10
+                        </span>
+                      )}
+                      {!yearCompletedIdSet.has(crownedGotyGame.id.toLowerCase()) &&
+                        renderStatusPill(crownedGotyGame, true)}
+                      <span className="text-zinc-400 truncate">
+                        {crownedGotyGame.platforms?.slice(0, 2).join(', ')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                // Väljare
+                <div className="space-y-3">
+                  <p className="text-xs text-zinc-300">
+                    Klicka på ett spel nedan för att utse din personliga vinnare bland årets klara
+                    och tillagda spel:
+                  </p>
+
+                  {candidateGames.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800 text-center space-y-3">
+                      <p className="text-xs text-zinc-400">
+                        Inga genomspelade titlar hittades för {selectedYear}. Markera spel som
+                        &apos;Klar&apos; i biblioteket eller lägg till ett pågående / ongoing spel!
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddGamesPicker(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Lägg till pågående / ongoing spel</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-60 overflow-y-auto p-1">
+                      {candidateGames.map((game) => {
+                        const isAddedNonCompleted = !yearCompletedIdSet.has(game.id.toLowerCase());
+                        const isMulti = isMultiplayerOrOngoing(game);
+                        const statusLabel = getStatusDisplayTitle(game.status, isMulti);
+                        const statusColors = getStatusColor(game.status);
+
+                        return (
+                          <button
+                            key={game.id}
+                            type="button"
+                            onClick={() => handleSelectGoty(game)}
+                            className="group text-left p-2 rounded-xl bg-zinc-900/80 hover:bg-amber-500/10 border border-white/5 hover:border-amber-500/40 transition flex flex-col cursor-pointer"
+                          >
+                            <div className="aspect-[3/4] rounded-lg overflow-hidden bg-zinc-800 mb-1.5 relative w-full">
+                              {game.cover_url ? (
+                                <img
+                                  src={game.cover_url}
+                                  alt={game.title}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-zinc-600">
+                                  🎮
+                                </div>
+                              )}
+                              {isAddedNonCompleted && (
+                                <span
+                                  className={`absolute top-1 left-1 px-1.5 py-0.5 rounded border font-bold text-[8.5px] backdrop-blur-sm ${statusColors.bg} ${statusColors.border} ${statusColors.text}`}
+                                >
+                                  {game.play_types?.includes('ongoing') && game.status !== 'playing'
+                                    ? 'Ongoing'
+                                    : statusLabel}
+                                </span>
+                              )}
+                              {game.rating && (
+                                <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-white font-bold text-[9px]">
+                                  ★ {game.rating}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs font-bold text-white truncate w-full">
+                              {game.title}
+                            </span>
+                            <span className="text-[10px] text-amber-400 font-semibold group-hover:underline">
+                              Välj som GOTY 👑
+                            </span>
+                          </button>
+                        );
+                      })}
+
+                      {/* Kort för att lägga till pågående/ongoing spel direkt i väljaren */}
+                      <button
+                        type="button"
+                        onClick={() => setShowAddGamesPicker(true)}
+                        className="p-2 rounded-xl bg-zinc-900/40 hover:bg-amber-500/10 border border-dashed border-zinc-700 hover:border-amber-500/50 transition flex flex-col items-center justify-center text-center gap-2 min-h-[150px] cursor-pointer"
+                      >
+                        <div className="w-9 h-9 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                          <Plus className="w-4 h-4" />
+                        </div>
+                        <div className="space-y-0.5 px-1">
+                          <div className="text-[11px] font-bold text-zinc-200">Lägg till spel</div>
+                          <div className="text-[9.5px] text-zinc-400 leading-tight">
+                            Pågående & ongoing
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 2. SPELÅRET I SIFFROR (KPI GRID) */}
+            <div className="space-y-3">
+              <h3 className="font-extrabold text-sm text-zinc-300 uppercase tracking-wider">
+                Spelåret i siffror
+              </h3>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
+                  <span className="text-[11px] font-semibold text-zinc-400">Genomspelade</span>
+                  <div className="text-2xl font-black text-white mt-1">
+                    {yearCompletedGames.length}{' '}
+                    <span className="text-xs font-normal text-zinc-400">spel</span>
+                  </div>
+                  <span className="text-[10px] text-emerald-400 font-medium mt-1">
+                    {yearAddedGames.length > 0
+                      ? `+ ${yearAddedGames.length} tillagda i spelåret`
+                      : `Klara under ${selectedYear}`}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
+                  <span className="text-[11px] font-semibold text-zinc-400">Speltid</span>
+                  <div className="text-2xl font-black text-white mt-1">
+                    {totalYearHours > 0 ? `${totalYearHours}h` : '—'}
+                  </div>
+                  <span className="text-[10px] text-zinc-400 mt-1">Main Story & loggat</span>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
+                  <span className="text-[11px] font-semibold text-zinc-400">Snittbetyg</span>
+                  <div className="text-2xl font-black text-amber-400 mt-1">
+                    {averageYearRating ? `${averageYearRating}` : '—'}
+                  </div>
+                  <span className="text-[10px] text-zinc-400 mt-1">Personligt snitt</span>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
+                  <span className="text-[11px] font-semibold text-zinc-400">Toppgenre</span>
+                  <div className="text-lg font-black text-white mt-1 truncate">
+                    {topGenre || '—'}
+                  </div>
+                  <span className="text-[10px] text-zinc-400 mt-1 truncate">
+                    {topPlatform || 'Olika plattformar'}
+                  </span>
                 </div>
               </div>
-            ) : (
-              // Väljare
-              <div className="space-y-3">
-                <p className="text-xs text-zinc-300">
-                  Klicka på ett spel nedan för att utse din personliga vinnare bland årets titlar:
-                </p>
+            </div>
 
-                {candidateGames.length === 0 ? (
-                  <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800 text-center text-xs text-zinc-400">
-                    Inga genomspelade titlar hittades för {selectedYear}. Markera spel som 'Klar' i ditt bibliotek för att nominera!
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-56 overflow-y-auto p-1">
-                    {candidateGames.map((game) => (
-                      <button
+            {/* 3. SPEL I DITT SPELÅR (LISTA MED KLARA + TILLAGDA PÅGÅENDE/ONGOING) */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <h3 className="font-extrabold text-sm text-zinc-300 uppercase tracking-wider">
+                    Spel i ditt Spelår {selectedYear}
+                  </h3>
+                  {sortedYearGames.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 text-[11px] font-bold">
+                      {sortedYearGames.length}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {isReordering && hasCustomOrder && (
+                    <button
+                      type="button"
+                      onClick={handleResetOrder}
+                      title="Återställ till betygssortering"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Återställ</span>
+                    </button>
+                  )}
+
+                  {sortedYearGames.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsReordering((prev) => !prev);
+                        setDraggedGameId(null);
+                        setDragOverGameId(null);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                        isReordering
+                          ? 'bg-amber-500 text-zinc-950 border-amber-400 hover:bg-amber-400'
+                          : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+                      }`}
+                    >
+                      {isReordering ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Klar</span>
+                        </>
+                      ) : (
+                        <>
+                          <ArrowUpDown className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Ändra ordning</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {!isReordering && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddGamesPicker(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-bold text-amber-300 transition cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Lägg till pågående</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {isReordering && sortedYearGames.length > 1 && (
+                <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
+                  <span>👑</span>
+                  <span>
+                    Dra spelen eller använd pilarna för att rangordna listan.{' '}
+                    <strong className="text-amber-300">Plats #1 blir automatiskt ditt Game of the Year.</strong>
+                  </span>
+                </div>
+              )}
+
+              {sortedYearGames.length === 0 ? (
+                <div className="p-5 rounded-2xl bg-zinc-900/50 border border-zinc-800 text-center space-y-2.5">
+                  <p className="text-xs text-zinc-400">
+                    Inga klara eller tillagda spel för {selectedYear} än. Du kan lägga till
+                    pågående eller ongoing-spel för att bygga din årslista.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddGamesPicker(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-amber-300 font-bold text-xs transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Lägg till pågående / ongoing spel</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
+                  {sortedYearGames.map((game, index) => {
+                    const isGoty =
+                      crownedGotyGame &&
+                      game.id.toLowerCase() === crownedGotyGame.id.toLowerCase();
+                    const isManuallyAdded = !yearCompletedIdSet.has(game.id.toLowerCase());
+                    const isDragged = draggedGameId === game.id;
+                    const isDragOver = dragOverGameId === game.id && draggedGameId !== game.id;
+
+                    return (
+                      <div
                         key={game.id}
-                        onClick={() => handleSelectGoty(game)}
-                        className="group text-left p-2 rounded-xl bg-zinc-900/80 hover:bg-amber-500/10 border border-white/5 hover:border-amber-500/40 transition flex flex-col cursor-pointer"
+                        draggable={isReordering}
+                        onDragStart={(e) => {
+                          if (!isReordering) return;
+                          setDraggedGameId(game.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', game.id);
+                        }}
+                        onDragOver={(e) => {
+                          if (!isReordering || !draggedGameId) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverGameId !== game.id) {
+                            setDragOverGameId(game.id);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverGameId === game.id) {
+                            setDragOverGameId(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          if (!isReordering || !draggedGameId) return;
+                          e.preventDefault();
+                          const fromIdx = sortedYearGames.findIndex((g) => g.id === draggedGameId);
+                          if (fromIdx >= 0 && fromIdx !== index) {
+                            handleMoveGame(fromIdx, index);
+                          }
+                          setDraggedGameId(null);
+                          setDragOverGameId(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedGameId(null);
+                          setDragOverGameId(null);
+                        }}
+                        className={`flex items-center gap-2.5 sm:gap-3 p-2.5 rounded-xl border transition ${
+                          isDragOver
+                            ? 'bg-amber-500/20 border-amber-400 scale-[1.01]'
+                            : isGoty
+                            ? 'bg-amber-500/10 border-amber-500/40'
+                            : 'bg-zinc-900/60 border-zinc-800/80'
+                        } ${isDragged ? 'opacity-40' : ''} ${isReordering ? 'cursor-grab active:cursor-grabbing select-none' : ''}`}
                       >
-                        <div className="aspect-[3/4] rounded-lg overflow-hidden bg-zinc-800 mb-1.5 relative">
+                        {isReordering && (
+                          <GripVertical className="w-4 h-4 text-zinc-500 shrink-0" />
+                        )}
+
+                        <span
+                          className={`text-xs font-black w-6 text-center shrink-0 ${
+                            index === 0 && (isGoty || hasCustomOrder)
+                              ? 'text-amber-400'
+                              : 'text-zinc-500'
+                          }`}
+                        >
+                          #{index + 1}
+                        </span>
+
+                        <div className="w-9 h-12 rounded-lg overflow-hidden bg-zinc-800 shrink-0">
                           {game.cover_url ? (
                             <img
                               src={game.cover_url}
                               alt={game.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition"
+                              className="w-full h-full object-cover pointer-events-none"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-zinc-600">
+                            <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">
                               🎮
                             </div>
                           )}
-                          {game.rating && (
-                            <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-white font-bold text-[9px]">
-                              ★ {game.rating}
-                            </span>
-                          )}
                         </div>
-                        <span className="text-xs font-bold text-white truncate w-full">
-                          {game.title}
-                        </span>
-                        <span className="text-[10px] text-amber-400 font-semibold group-hover:underline">
-                          Välj som GOTY 👑
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
 
-          {/* 2. SPELÅRET I SIFFROR (KPI GRID) */}
-          <div className="space-y-3">
-            <h3 className="font-extrabold text-sm text-zinc-300 uppercase tracking-wider">
-              Spelåret i siffror
-            </h3>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-bold text-xs sm:text-sm text-white truncate">
+                              {game.title}
+                            </span>
+                            {isGoty && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-400 text-black text-[9px] font-black shrink-0">
+                                👑 GOTY
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {renderStatusPill(game, true)}
+                            {game.platforms && game.platforms.length > 0 && (
+                              <span className="text-[10px] text-zinc-500 truncate">
+                                {game.platforms[0]}
+                              </span>
+                            )}
+                          </div>
+                        </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
-                <span className="text-[11px] font-semibold text-zinc-400">Genomspelade</span>
-                <div className="text-2xl font-black text-white mt-1">
-                  {yearCompletedGames.length} <span className="text-xs font-normal text-zinc-400">spel</span>
+                        {isReordering ? (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={index === 0}
+                              onClick={() => handleMoveGame(index, index - 1)}
+                              title="Flytta upp"
+                              className="p-1.5 rounded-lg bg-zinc-800 hover:bg-amber-500/20 text-zinc-200 hover:text-amber-300 disabled:opacity-30 disabled:pointer-events-none transition cursor-pointer"
+                            >
+                              <ChevronUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={index === sortedYearGames.length - 1}
+                              onClick={() => handleMoveGame(index, index + 1)}
+                              title="Flytta ner"
+                              className="p-1.5 rounded-lg bg-zinc-800 hover:bg-amber-500/20 text-zinc-200 hover:text-amber-300 disabled:opacity-30 disabled:pointer-events-none transition cursor-pointer"
+                            >
+                              <ChevronDown className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {game.rating && game.rating > 0 ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 font-bold text-xs flex items-center gap-1">
+                                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                {game.rating}
+                              </span>
+                            ) : null}
+
+                            {!isGoty && (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectGoty(game)}
+                                title="Kora till Game of the Year"
+                                className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-amber-500/20 text-zinc-400 hover:text-amber-400 transition cursor-pointer"
+                              >
+                                <Crown className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
+                            {isManuallyAdded && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleWrappedGame(game)}
+                                title="Ta bort från Spelåret"
+                                className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-red-500/20 text-zinc-400 hover:text-red-400 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-                <span className="text-[10px] text-emerald-400 font-medium mt-1">Klara under {selectedYear}</span>
+              )}
+            </div>
+
+            {/* 4. STORY CARD PREVIEW & DELA */}
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div>
+                <h4 className="font-bold text-sm text-white flex items-center gap-1.5">
+                  <Share2 className="w-4 h-4 text-amber-400" />
+                  <span>Dela ditt Spelår Wrapped</span>
+                </h4>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Visa upp ditt personliga GOTY och dina siffror för vänner och i sociala medier!
+                </p>
               </div>
 
-              <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
-                <span className="text-[11px] font-semibold text-zinc-400">Speltid</span>
-                <div className="text-2xl font-black text-white mt-1">
-                  {totalYearHours > 0 ? `${totalYearHours}h` : '—'}
-                </div>
-                <span className="text-[10px] text-zinc-400 mt-1">Main Story & loggat</span>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
-                <span className="text-[11px] font-semibold text-zinc-400">Snittbetyg</span>
-                <div className="text-2xl font-black text-amber-400 mt-1">
-                  {averageYearRating ? `${averageYearRating}` : '—'}
-                </div>
-                <span className="text-[10px] text-zinc-400 mt-1">Personligt snitt</span>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
-                <span className="text-[11px] font-semibold text-zinc-400">Toppgenre</span>
-                <div className="text-lg font-black text-white mt-1 truncate">
-                  {topGenre || '—'}
-                </div>
-                <span className="text-[10px] text-zinc-400 mt-1 truncate">{topPlatform || 'Olika plattformar'}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyStoryText}
+                  className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedLink ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Share2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedLink ? 'Kopierat!' : 'Kopiera sammanfattning'}</span>
+                </button>
               </div>
             </div>
           </div>
-
-          {/* 3. STORY CARD PREVIEW & DELA */}
-          <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div>
-              <h4 className="font-bold text-sm text-white flex items-center gap-1.5">
-                <Share2 className="w-4 h-4 text-amber-400" />
-                <span>Dela ditt Spelår Wrapped</span>
-              </h4>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Visa upp ditt personliga GOTY och dina siffror för vänner och i sociala medier!
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={handleCopyStoryText}
-                className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 transition flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Share2 className="w-3.5 h-3.5" />}
-                <span>{copiedLink ? 'Kopierat!' : 'Kopiera sammanfattning'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

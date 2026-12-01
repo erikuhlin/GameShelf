@@ -127,6 +127,8 @@ export const DEFAULT_PROFILE: UserProfile = {
   gamerBio: '',
   playstyle: ['Singleplayer'],
   gotyByYear: {},
+  wrappedGamesByYear: {},
+  wrappedOrderByYear: {},
 };
 
 export function loadUserProfile(): UserProfile {

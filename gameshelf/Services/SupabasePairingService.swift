@@ -122,9 +122,9 @@ public actor SupabasePairingService {
         let currentEmail = await MainActor.run { SupabaseAuthManager.shared.currentUser?.email }
         let currentToken = await MainActor.run { SupabaseAuthManager.shared.session?.accessToken }
 
-        let (storedName, aType, aAge, pPlatforms, fGenres, pPlayFor, fGameIDs, gGoal, tGameIDs) = await MainActor.run {
+        let (storedName, aType, aAge, pPlatforms, fGenres, pPlayFor, fGameIDs, gGoal, tGameIDs, pMood, gBio, pStyle, gGoty, gWrapped, gOrder) = await MainActor.run {
             let store = ProfileStore.shared
-            return (store.username, store.avatarType, store.age, Array(store.platforms), Array(store.favoriteGenres), Array(store.playFor), store.favoriteGameIDs, store.annualGamingGoal, store.targetGameIDs)
+            return (store.username, store.avatarType, store.age, Array(store.platforms), Array(store.favoriteGenres), Array(store.playFor), store.favoriteGameIDs, store.annualGamingGoal, store.targetGameIDs, store.playingMood, store.gamerBio, Array(store.playstyle), store.gotyByYear, store.wrappedGamesByYear, store.wrappedOrderByYear)
         }
 
         let effectiveUsername = (username != nil && !username!.isEmpty) ? username! : storedName
@@ -136,7 +136,13 @@ public actor SupabasePairingService {
             favoriteGameIDs: fGameIDs,
             annualGamingGoal: gGoal,
             avatarType: aType,
-            targetGameIDs: tGameIDs
+            targetGameIDs: tGameIDs,
+            playingMood: pMood,
+            gamerBio: gBio,
+            playstyle: pStyle,
+            gotyByYear: gGoty,
+            wrappedGamesByYear: gWrapped,
+            wrappedOrderByYear: gOrder
         )
 
         try? await SupabaseSyncService.shared.upsertProfile(

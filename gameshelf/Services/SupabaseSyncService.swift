@@ -671,6 +671,8 @@ actor SupabaseSyncService {
         var gamerBio: String?
         var playstyle: [String]?
         var gotyByYear: [String: String]?
+        var wrappedGamesByYear: [String: [String]]?
+        var wrappedOrderByYear: [String: [String]]?
     }
 
     func fetchProfile(userId: UUID) async throws -> (username: String?, avatarUrl: String?, preferences: ProfilePreferencesData?)? {

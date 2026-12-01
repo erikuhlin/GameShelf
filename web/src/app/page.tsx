@@ -302,6 +302,14 @@ export default function HomePage() {
           gamerBio: prefs.gamerBio || '',
           playstyle: Array.isArray(prefs.playstyle) ? prefs.playstyle : ['Singleplayer'],
           gotyByYear: prefs.gotyByYear && typeof prefs.gotyByYear === 'object' ? prefs.gotyByYear : {},
+          wrappedGamesByYear:
+            prefs.wrappedGamesByYear && typeof prefs.wrappedGamesByYear === 'object'
+              ? prefs.wrappedGamesByYear
+              : {},
+          wrappedOrderByYear:
+            prefs.wrappedOrderByYear && typeof prefs.wrappedOrderByYear === 'object'
+              ? prefs.wrappedOrderByYear
+              : {},
         };
         setUserProfile(updated);
         setProfileName(updated.username);
@@ -336,6 +344,8 @@ export default function HomePage() {
         gamerBio: full.gamerBio,
         playstyle: full.playstyle,
         gotyByYear: full.gotyByYear || {},
+        wrappedGamesByYear: full.wrappedGamesByYear || {},
+        wrappedOrderByYear: full.wrappedOrderByYear || {},
       };
 
       const basePayload: Record<string, any> = {
@@ -427,6 +437,14 @@ export default function HomePage() {
               gamerBio: prefs.gamerBio || '',
               playstyle: Array.isArray(prefs.playstyle) ? prefs.playstyle : ['Singleplayer'],
               gotyByYear: prefs.gotyByYear && typeof prefs.gotyByYear === 'object' ? prefs.gotyByYear : {},
+              wrappedGamesByYear:
+                prefs.wrappedGamesByYear && typeof prefs.wrappedGamesByYear === 'object'
+                  ? prefs.wrappedGamesByYear
+                  : {},
+              wrappedOrderByYear:
+                prefs.wrappedOrderByYear && typeof prefs.wrappedOrderByYear === 'object'
+                  ? prefs.wrappedOrderByYear
+                  : {},
             };
             setUserProfile(updated);
             setProfileName(updated.username);
@@ -1610,7 +1628,11 @@ export default function HomePage() {
           const currentYear = new Date().getFullYear().toString();
           const currentGotyId = userProfile?.gotyByYear?.[currentYear];
           const currentGotyGame = currentGotyId
-            ? games.find((g) => g.id === currentGotyId || (g.igdb_id && String(g.igdb_id) === currentGotyId))
+            ? games.find(
+                (g) =>
+                  g.id.toLowerCase() === currentGotyId.toLowerCase() ||
+                  (g.igdb_id && String(g.igdb_id) === currentGotyId)
+              )
             : null;
 
           return (

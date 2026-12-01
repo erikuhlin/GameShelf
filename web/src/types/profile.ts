@@ -71,4 +71,6 @@ export interface UserProfile {
   gamerBio?: string;
   playstyle?: string[];
   gotyByYear?: Record<string, string>;
+  wrappedGamesByYear?: Record<string, string[]>;
+  wrappedOrderByYear?: Record<string, string[]>;
 }

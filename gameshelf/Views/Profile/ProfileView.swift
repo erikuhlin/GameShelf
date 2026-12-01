@@ -647,6 +647,59 @@ struct ProfileView: View {
                             }
                             .buttonStyle(.plain)
                         }
+
+                        // Kort för att kora GOTY för tidigare år till Hall of Fame
+                        Button {
+                            let currentY = Calendar.current.component(.year, from: Date())
+                            let crownedSet = Set(sortedYears)
+                            let candidateYears = Set(store.games.compactMap { g -> Int? in
+                                guard g.status != .notStarted else { return nil }
+                                if g.releaseYear > 1970 && g.releaseYear <= currentY { return g.releaseYear }
+                                if let ts = g.firstReleaseDate {
+                                    let y = Calendar.current.component(.year, from: Date(timeIntervalSince1970: TimeInterval(ts)))
+                                    if y > 1970 && y <= currentY { return y }
+                                }
+                                return nil
+                            })
+                            let nextYear = candidateYears.filter { !crownedSet.contains($0) }.max() ?? (currentY - 1)
+                            wrappedSelectedYear = nextYear
+                            showingWrappedSheet = true
+                        } label: {
+                            VStack(alignment: .center, spacing: 8) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(Color(.secondarySystemGroupedBackground))
+                                        .frame(width: 105, height: 155)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+                                                .foregroundStyle(Color.orange.opacity(0.45))
+                                        )
+
+                                    VStack(spacing: 8) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .font(.title2)
+                                            .foregroundStyle(.orange)
+                                        Text("Kora\ntidigare år")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.center)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Hall of Fame")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Text("Välj år 👑")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.orange)
+                                }
+                                .frame(width: 105, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(.plain)
                     }
                     .padding(.vertical, 2)
                 }

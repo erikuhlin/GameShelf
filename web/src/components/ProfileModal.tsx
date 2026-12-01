@@ -789,6 +789,49 @@ export function ProfileModal({
                         </div>
                       </div>
                     ))}
+
+                    {onOpenWrapped && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const currentY = new Date().getFullYear();
+                          const crownedSet = new Set(crownedGotyList.map((e) => e.year));
+                          const candidateYears = new Set<number>();
+                          libraryGames.forEach((g) => {
+                            if (g.status === 'notStarted') return;
+                            const ry =
+                              g.release_year && g.release_year > 1970
+                                ? g.release_year
+                                : g.first_release_date
+                                ? new Date(g.first_release_date * 1000).getFullYear()
+                                : null;
+                            if (ry && ry > 1970 && ry <= currentY) candidateYears.add(ry);
+                          });
+                          const uncrowned = Array.from(candidateYears)
+                            .filter((y) => !crownedSet.has(y))
+                            .sort((a, b) => b - a);
+                          onOpenWrapped(uncrowned[0] ?? currentY - 1);
+                        }}
+                        className="group p-2.5 rounded-2xl bg-zinc-900/40 hover:bg-amber-500/10 border border-dashed border-zinc-700 hover:border-amber-500/50 transition cursor-pointer flex flex-col justify-between text-left"
+                      >
+                        <div className="aspect-[3/4] rounded-xl bg-zinc-950/60 mb-2 flex flex-col items-center justify-center gap-2 p-2 text-center">
+                          <div className="w-10 h-10 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 group-hover:scale-110 transition">
+                            <Plus className="w-5 h-5" />
+                          </div>
+                          <span className="text-[11px] font-bold text-zinc-300 leading-tight">
+                            Kora tidigare år
+                          </span>
+                        </div>
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-bold text-zinc-300 truncate">
+                            Hall of Fame
+                          </div>
+                          <div className="text-[10px] text-amber-400 font-medium">
+                            Välj år 👑
+                          </div>
+                        </div>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

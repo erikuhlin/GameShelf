@@ -41,6 +41,15 @@ function isOngoingOrActive(game: Game): boolean {
   return false;
 }
 
+function getEffectiveReleaseYear(game: Game): number | null {
+  if (game.release_year && game.release_year > 1970) return game.release_year;
+  if (game.first_release_date) {
+    const y = new Date(game.first_release_date * 1000).getFullYear();
+    if (!isNaN(y) && y > 1970) return y;
+  }
+  return null;
+}
+
 export function YearWrappedModal({
   isOpen,
   onClose,
@@ -88,25 +97,30 @@ export function YearWrappedModal({
     setDragOverGameId(null);
   }, [selectedYear]);
 
-  // Samla alla tillgängliga år
+  // Samla alla tillgängliga år (inkl. utgivningsår för spel användaren spelat/klarat så man kan kora GOTY bakåt i tiden)
   const availableYears = useMemo(() => {
     const years = new Set<number>([currentYear, currentYear - 1, currentYear - 2]);
     games.forEach((g) => {
-      if (g.status !== 'completed') return;
-      if (g.completed_year && g.completed_year > 1990) {
-        years.add(g.completed_year);
-      } else if (g.completed_year === undefined && g.completed_date) {
-        const y = new Date(g.completed_date).getFullYear();
-        if (!isNaN(y) && y > 1990) years.add(y);
+      if (g.status === 'completed') {
+        if (g.completed_year && g.completed_year > 1970) {
+          years.add(g.completed_year);
+        } else if (g.completed_year === undefined && g.completed_date) {
+          const y = new Date(g.completed_date).getFullYear();
+          if (!isNaN(y) && y > 1970) years.add(y);
+        }
+      }
+      if (g.status !== 'notStarted') {
+        const ry = getEffectiveReleaseYear(g);
+        if (ry && ry <= currentYear) years.add(ry);
       }
     });
     Object.keys(profile?.gotyByYear || {}).forEach((k) => {
       const y = Number(k);
-      if (!isNaN(y) && y > 1990) years.add(y);
+      if (!isNaN(y) && y > 1970) years.add(y);
     });
     Object.keys(profile?.wrappedGamesByYear || {}).forEach((k) => {
       const y = Number(k);
-      if (!isNaN(y) && y > 1990) years.add(y);
+      if (!isNaN(y) && y > 1970) years.add(y);
     });
     return Array.from(years).sort((a, b) => b - a);
   }, [games, currentYear, profile?.gotyByYear, profile?.wrappedGamesByYear]);
@@ -151,8 +165,8 @@ export function YearWrappedModal({
     return [...yearCompletedGames, ...yearAddedGames];
   }, [yearCompletedGames, yearAddedGames]);
 
-  // Kandidater för GOTY (endast årets klara spel + spel användaren lagt till i detta spelår)
-  const candidateGames = yearAllGames;
+  // Historiskt år utan egen dagboksaktivitet (rent GOTY Hall of Fame-läge)
+  const isHistoricalGotyOnlyYear = selectedYear < currentYear && yearAllGames.length === 0;
 
   // Krönt GOTY för valt år (skiftlägesokänslig matchning för synk med iOS)
   const crownedGotyGame = useMemo(() => {
@@ -211,6 +225,36 @@ export function YearWrappedModal({
       return a.title.localeCompare(b.title, 'sv');
     });
   }, [yearAllGames, crownedGotyGame, customOrderForYear]);
+
+  // Kandidater för Game of the Year: ENDAST spel som faktiskt släpptes under `selectedYear`
+  // och som användaren spelat/klarat (eller lagt till i årets Spelår)
+  const gotyCandidateGames = useMemo(() => {
+    const yearOrderIndex = new Map<string, number>();
+    sortedYearGames.forEach((g, idx) => yearOrderIndex.set(g.id.toLowerCase(), idx));
+    const yearAllIdSet = new Set(yearAllGames.map((g) => g.id.toLowerCase()));
+
+    return games
+      .filter((g) => {
+        if (getEffectiveReleaseYear(g) !== selectedYear) return false;
+        return g.status !== 'notStarted' || yearAllIdSet.has(g.id.toLowerCase());
+      })
+      .sort((a, b) => {
+        const idxA = yearOrderIndex.get(a.id.toLowerCase());
+        const idxB = yearOrderIndex.get(b.id.toLowerCase());
+        if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+        if (idxA !== undefined) return -1;
+        if (idxB !== undefined) return 1;
+
+        const rDiff = (b.rating || 0) - (a.rating || 0);
+        if (rDiff !== 0) return rDiff;
+
+        const cA = a.status === 'completed' ? 1 : 0;
+        const cB = b.status === 'completed' ? 1 : 0;
+        if (cA !== cB) return cB - cA;
+
+        return a.title.localeCompare(b.title, 'sv');
+      });
+  }, [games, selectedYear, sortedYearGames, yearAllGames]);
 
   // Valbara spel för "Lägg till pågående / ongoing" (exkluderar redan klara detta år)
   const addableBaseGames = useMemo(() => {
@@ -312,8 +356,11 @@ export function YearWrappedModal({
 
     if (ids.length > 0) {
       nextOrderMap[yearKey] = ids;
-      // Plats #1 blir automatiskt Game of the Year
-      nextGotyMap[yearKey] = ids[0];
+      // Om det nya #1-spelet släpptes under `selectedYear` blir det automatiskt GOTY för året;
+      // äldre spel behåller #1 på Spelåret-topplistan utan att skriva över årets GOTY.
+      if (getEffectiveReleaseYear(orderedGames[0]) === selectedYear) {
+        nextGotyMap[yearKey] = ids[0];
+      }
     } else {
       delete nextOrderMap[yearKey];
     }
@@ -372,27 +419,14 @@ export function YearWrappedModal({
     }
 
     let nextOrderMap = profile.wrappedOrderByYear;
-    let nextGotyMap = profile.gotyByYear;
 
-    if (isRemoving) {
-      const remainingGames = sortedYearGames.filter((g) => g.id.toLowerCase() !== lower);
-      if (profile.wrappedOrderByYear?.[yearKey]) {
-        nextOrderMap = { ...(profile.wrappedOrderByYear || {}) };
-        const filteredOrder = nextOrderMap[yearKey].filter((id) => id.toLowerCase() !== lower);
-        if (filteredOrder.length > 0) {
-          nextOrderMap[yearKey] = filteredOrder;
-        } else {
-          delete nextOrderMap[yearKey];
-        }
-      }
-
-      if (profile.gotyByYear?.[yearKey]?.toLowerCase() === lower) {
-        nextGotyMap = { ...(profile.gotyByYear || {}) };
-        if (hasCustomOrder && remainingGames.length > 0) {
-          nextGotyMap[yearKey] = remainingGames[0].id;
-        } else {
-          delete nextGotyMap[yearKey];
-        }
+    if (isRemoving && profile.wrappedOrderByYear?.[yearKey]) {
+      nextOrderMap = { ...(profile.wrappedOrderByYear || {}) };
+      const filteredOrder = nextOrderMap[yearKey].filter((id) => id.toLowerCase() !== lower);
+      if (filteredOrder.length > 0) {
+        nextOrderMap[yearKey] = filteredOrder;
+      } else {
+        delete nextOrderMap[yearKey];
       }
     }
 
@@ -400,7 +434,6 @@ export function YearWrappedModal({
       ...profile,
       wrappedGamesByYear: currentMap,
       wrappedOrderByYear: nextOrderMap,
-      gotyByYear: nextGotyMap,
     });
   };
 
@@ -409,29 +442,9 @@ export function YearWrappedModal({
     const currentGotyMap = { ...(profile.gotyByYear || {}) };
     currentGotyMap[yearKey] = game.id;
 
-    // Om spelet inte är avklarat detta år, se till att det också ligger med i årets Spelår-lista
-    let nextWrappedMap = profile.wrappedGamesByYear;
-    const lower = game.id.toLowerCase();
-    if (!yearCompletedIdSet.has(lower) && !addedIdsForYear.has(lower)) {
-      nextWrappedMap = { ...(profile.wrappedGamesByYear || {}) };
-      const existing = nextWrappedMap[yearKey] ? [...nextWrappedMap[yearKey]] : [];
-      existing.push(game.id);
-      nextWrappedMap[yearKey] = existing;
-    }
-
-    // Håll manuell rangordning synkad så att korat GOTY alltid hamnar som #1
-    let nextOrderMap = profile.wrappedOrderByYear;
-    if (customOrderForYear.length > 0) {
-      nextOrderMap = { ...(profile.wrappedOrderByYear || {}) };
-      const baseIds = sortedYearGames.map((g) => g.id).filter((id) => id.toLowerCase() !== lower);
-      nextOrderMap[yearKey] = [game.id, ...baseIds];
-    }
-
     onUpdateProfile({
       ...profile,
       gotyByYear: currentGotyMap,
-      wrappedGamesByYear: nextWrappedMap,
-      wrappedOrderByYear: nextOrderMap,
     });
   };
 
@@ -554,11 +567,14 @@ export function YearWrappedModal({
                 onChange={(e) => setSelectedYear(Number(e.target.value))}
                 className="bg-zinc-900 border border-amber-500/40 text-amber-300 font-bold text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:border-amber-400 cursor-pointer"
               >
-                {availableYears.map((y) => (
-                  <option key={y} value={y}>
-                    År {y}
-                  </option>
-                ))}
+                {availableYears.map((y) => {
+                  const hasGoty = Boolean(profile?.gotyByYear?.[String(y)]);
+                  return (
+                    <option key={y} value={y}>
+                      År {y}{hasGoty ? ' 👑' : ''}
+                    </option>
+                  );
+                })}
               </select>
             )}
 
@@ -736,31 +752,27 @@ export function YearWrappedModal({
         ) : (
           /* HUVUDVY: SPELÅRET WRAPPED */
           <div className="p-4 sm:p-6 space-y-6 overflow-y-auto">
-            {/* 1. KORA GOTY KORT */}
+            {/* 1. KORA GOTY KORT (ENDAST SPEL SLÄPPTA VALT ÅR) */}
             <div className="rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-amber-500/10 via-zinc-900/90 to-amber-950/20 border border-amber-500/30 relative">
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-base">👑</span>
-                  <h3 className="font-extrabold text-sm sm:text-base text-white truncate">
-                    Ditt Game of the Year {selectedYear}
-                  </h3>
+                  <div className="min-w-0">
+                    <h3 className="font-extrabold text-sm sm:text-base text-white truncate">
+                      Ditt Game of the Year {selectedYear}
+                    </h3>
+                    <p className="text-[11px] text-zinc-400">
+                      Endast spel släppta {selectedYear} • Sparas i din GOTY Hall of Fame
+                    </p>
+                  </div>
                 </div>
-                {crownedGotyGame ? (
+                {crownedGotyGame && (
                   <button
                     type="button"
                     onClick={handleRemoveGoty}
                     className="text-[11px] font-bold text-amber-400 hover:text-amber-300 transition shrink-0 cursor-pointer"
                   >
                     Byt vinnare
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowAddGamesPicker(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[11px] font-bold text-amber-300 transition shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Lägg till pågående</span>
                   </button>
                 )}
               </div>
@@ -781,7 +793,7 @@ export function YearWrappedModal({
                       </div>
                     )}
                     <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-amber-400 text-black text-[9px] font-black rounded shadow">
-                      1:A PLATS 👑
+                      GOTY 👑
                     </span>
                   </div>
 
@@ -799,7 +811,7 @@ export function YearWrappedModal({
                           {crownedGotyGame.rating} / 10
                         </span>
                       )}
-                      {!yearCompletedIdSet.has(crownedGotyGame.id.toLowerCase()) &&
+                      {crownedGotyGame.status !== 'completed' &&
                         renderStatusPill(crownedGotyGame, true)}
                       <span className="text-zinc-400 truncate">
                         {crownedGotyGame.platforms?.slice(0, 2).join(', ')}
@@ -808,32 +820,25 @@ export function YearWrappedModal({
                   </div>
                 </div>
               ) : (
-                // Väljare
+                // Väljare (endast spel släppta selectedYear)
                 <div className="space-y-3">
                   <p className="text-xs text-zinc-300">
-                    Klicka på ett spel nedan för att utse din personliga vinnare bland årets klara
-                    och tillagda spel:
+                    Klicka på ett spel nedan för att kora din vinnare bland spel du spelat som
+                    släpptes {selectedYear}:
                   </p>
 
-                  {candidateGames.length === 0 ? (
-                    <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800 text-center space-y-3">
+                  {gotyCandidateGames.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800 text-center">
                       <p className="text-xs text-zinc-400">
-                        Inga genomspelade titlar hittades för {selectedYear}. Markera spel som
-                        &apos;Klar&apos; i biblioteket eller lägg till ett pågående / ongoing spel!
+                        Inga spelade spel släppta {selectedYear} hittades i biblioteket än. Markera
+                        ett {selectedYear}-spel som påbörjat eller klart för att kora GOTY{' '}
+                        {selectedYear}.
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => setShowAddGamesPicker(true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Lägg till pågående / ongoing spel</span>
-                      </button>
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-60 overflow-y-auto p-1">
-                      {candidateGames.map((game) => {
-                        const isAddedNonCompleted = !yearCompletedIdSet.has(game.id.toLowerCase());
+                      {gotyCandidateGames.map((game) => {
+                        const isNonCompleted = game.status !== 'completed';
                         const isMulti = isMultiplayerOrOngoing(game);
                         const statusLabel = getStatusDisplayTitle(game.status, isMulti);
                         const statusColors = getStatusColor(game.status);
@@ -857,7 +862,7 @@ export function YearWrappedModal({
                                   🎮
                                 </div>
                               )}
-                              {isAddedNonCompleted && (
+                              {isNonCompleted && (
                                 <span
                                   className={`absolute top-1 left-1 px-1.5 py-0.5 rounded border font-bold text-[8.5px] backdrop-blur-sm ${statusColors.bg} ${statusColors.border} ${statusColors.text}`}
                                 >
@@ -881,76 +886,61 @@ export function YearWrappedModal({
                           </button>
                         );
                       })}
-
-                      {/* Kort för att lägga till pågående/ongoing spel direkt i väljaren */}
-                      <button
-                        type="button"
-                        onClick={() => setShowAddGamesPicker(true)}
-                        className="p-2 rounded-xl bg-zinc-900/40 hover:bg-amber-500/10 border border-dashed border-zinc-700 hover:border-amber-500/50 transition flex flex-col items-center justify-center text-center gap-2 min-h-[150px] cursor-pointer"
-                      >
-                        <div className="w-9 h-9 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                          <Plus className="w-4 h-4" />
-                        </div>
-                        <div className="space-y-0.5 px-1">
-                          <div className="text-[11px] font-bold text-zinc-200">Lägg till spel</div>
-                          <div className="text-[9.5px] text-zinc-400 leading-tight">
-                            Pågående & ongoing
-                          </div>
-                        </div>
-                      </button>
                     </div>
                   )}
                 </div>
               )}
             </div>
 
-            {/* 2. SPELÅRET I SIFFROR (KPI GRID) */}
-            <div className="space-y-3">
-              <h3 className="font-extrabold text-sm text-zinc-300 uppercase tracking-wider">
-                Spelåret i siffror
-              </h3>
+            {/* 2. SPELÅRET I SIFFROR (KPI GRID - döljs för historiska år utan loggade spel) */}
+            {!isHistoricalGotyOnlyYear && (
+              <div className="space-y-3">
+                <h3 className="font-extrabold text-sm text-zinc-300 uppercase tracking-wider">
+                  Spelåret i siffror
+                </h3>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
-                  <span className="text-[11px] font-semibold text-zinc-400">Genomspelade</span>
-                  <div className="text-2xl font-black text-white mt-1">
-                    {yearCompletedGames.length}{' '}
-                    <span className="text-xs font-normal text-zinc-400">spel</span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-400">Genomspelade</span>
+                    <div className="text-2xl font-black text-white mt-1">
+                      {yearCompletedGames.length}{' '}
+                      <span className="text-xs font-normal text-zinc-400">spel</span>
+                    </div>
+                    <span className="text-[10px] text-emerald-400 font-medium mt-1">
+                      {yearAddedGames.length > 0
+                        ? `+ ${yearAddedGames.length} tillagda i spelåret`
+                        : `Klara under ${selectedYear}`}
+                    </span>
                   </div>
-                  <span className="text-[10px] text-emerald-400 font-medium mt-1">
-                    {yearAddedGames.length > 0
-                      ? `+ ${yearAddedGames.length} tillagda i spelåret`
-                      : `Klara under ${selectedYear}`}
-                  </span>
-                </div>
 
-                <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
-                  <span className="text-[11px] font-semibold text-zinc-400">Speltid</span>
-                  <div className="text-2xl font-black text-white mt-1">
-                    {totalYearHours > 0 ? `${totalYearHours}h` : '—'}
+                  <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-400">Speltid</span>
+                    <div className="text-2xl font-black text-white mt-1">
+                      {totalYearHours > 0 ? `${totalYearHours}h` : '—'}
+                    </div>
+                    <span className="text-[10px] text-zinc-400 mt-1">Main Story & loggat</span>
                   </div>
-                  <span className="text-[10px] text-zinc-400 mt-1">Main Story & loggat</span>
-                </div>
 
-                <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
-                  <span className="text-[11px] font-semibold text-zinc-400">Snittbetyg</span>
-                  <div className="text-2xl font-black text-amber-400 mt-1">
-                    {averageYearRating ? `${averageYearRating}` : '—'}
+                  <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-400">Snittbetyg</span>
+                    <div className="text-2xl font-black text-amber-400 mt-1">
+                      {averageYearRating ? `${averageYearRating}` : '—'}
+                    </div>
+                    <span className="text-[10px] text-zinc-400 mt-1">Personligt snitt</span>
                   </div>
-                  <span className="text-[10px] text-zinc-400 mt-1">Personligt snitt</span>
-                </div>
 
-                <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
-                  <span className="text-[11px] font-semibold text-zinc-400">Toppgenre</span>
-                  <div className="text-lg font-black text-white mt-1 truncate">
-                    {topGenre || '—'}
+                  <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-400">Toppgenre</span>
+                    <div className="text-lg font-black text-white mt-1 truncate">
+                      {topGenre || '—'}
+                    </div>
+                    <span className="text-[10px] text-zinc-400 mt-1 truncate">
+                      {topPlatform || 'Olika plattformar'}
+                    </span>
                   </div>
-                  <span className="text-[10px] text-zinc-400 mt-1 truncate">
-                    {topPlatform || 'Olika plattformar'}
-                  </span>
                 </div>
               </div>
-            </div>
+            )}
 
             {/* 3. SPEL I DITT SPELÅR (LISTA MED KLARA + TILLAGDA PÅGÅENDE/ONGOING) */}
             <div className="space-y-3">
@@ -1022,10 +1012,12 @@ export function YearWrappedModal({
 
               {isReordering && sortedYearGames.length > 1 && (
                 <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
-                  <span>👑</span>
+                  <span>🏆</span>
                   <span>
-                    Dra spelen eller använd pilarna för att rangordna listan.{' '}
-                    <strong className="text-amber-300">Plats #1 blir automatiskt ditt Game of the Year.</strong>
+                    Dra spelen eller använd pilarna för att rangordna årets topplista.{' '}
+                    <strong className="text-amber-300">
+                      Om plats #1 släpptes {selectedYear} blir det automatiskt ditt GOTY.
+                    </strong>
                   </span>
                 </div>
               )}
@@ -1033,8 +1025,9 @@ export function YearWrappedModal({
               {sortedYearGames.length === 0 ? (
                 <div className="p-5 rounded-2xl bg-zinc-900/50 border border-zinc-800 text-center space-y-2.5">
                   <p className="text-xs text-zinc-400">
-                    Inga klara eller tillagda spel för {selectedYear} än. Du kan lägga till
-                    pågående eller ongoing-spel för att bygga din årslista.
+                    {isHistoricalGotyOnlyYear
+                      ? `Inga spel loggade som avklarade under ${selectedYear}. Du kan ändå kora ditt Game of the Year ${selectedYear} ovan för din GOTY Hall of Fame, eller lägga till spel nedan.`
+                      : `Inga klara eller tillagda spel för ${selectedYear} än. Du kan lägga till pågående eller ongoing-spel för att bygga din topplista.`}
                   </p>
                   <button
                     type="button"
@@ -1052,6 +1045,8 @@ export function YearWrappedModal({
                       crownedGotyGame &&
                       game.id.toLowerCase() === crownedGotyGame.id.toLowerCase();
                     const isManuallyAdded = !yearCompletedIdSet.has(game.id.toLowerCase());
+                    const relYear = getEffectiveReleaseYear(game);
+                    const isEligibleForGoty = relYear === selectedYear;
                     const isDragged = draggedGameId === game.id;
                     const isDragOver = dragOverGameId === game.id && draggedGameId !== game.id;
 
@@ -1106,9 +1101,7 @@ export function YearWrappedModal({
 
                         <span
                           className={`text-xs font-black w-6 text-center shrink-0 ${
-                            index === 0 && (isGoty || hasCustomOrder)
-                              ? 'text-amber-400'
-                              : 'text-zinc-500'
+                            index === 0 || isGoty ? 'text-amber-400' : 'text-zinc-500'
                           }`}
                         >
                           #{index + 1}
@@ -1141,11 +1134,15 @@ export function YearWrappedModal({
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
                             {renderStatusPill(game, true)}
-                            {game.platforms && game.platforms.length > 0 && (
+                            {relYear && relYear !== selectedYear ? (
+                              <span className="px-1.5 py-0.5 rounded-md bg-zinc-800 text-zinc-400 text-[9px] font-semibold">
+                                Släppt {relYear}
+                              </span>
+                            ) : game.platforms && game.platforms.length > 0 ? (
                               <span className="text-[10px] text-zinc-500 truncate">
                                 {game.platforms[0]}
                               </span>
-                            )}
+                            ) : null}
                           </div>
                         </div>
 
@@ -1179,12 +1176,12 @@ export function YearWrappedModal({
                               </span>
                             ) : null}
 
-                            {!isGoty && (
+                            {!isGoty && isEligibleForGoty && (
                               <button
                                 type="button"
                                 onClick={() => handleSelectGoty(game)}
-                                title="Kora till Game of the Year"
-                                className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-amber-500/20 text-zinc-400 hover:text-amber-400 transition cursor-pointer"
+                                title={`Kora till Game of the Year ${selectedYear}`}
+                                className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 transition cursor-pointer"
                               >
                                 <Crown className="w-3.5 h-3.5" />
                               </button>
@@ -1260,6 +1257,15 @@ export function YearWrappedModal({
                 const isFirstGoty = Boolean(
                   first && crownedGotyGame && first.id.toLowerCase() === crownedGotyGame.id.toLowerCase()
                 );
+                const isSecondGoty = Boolean(
+                  second && crownedGotyGame && second.id.toLowerCase() === crownedGotyGame.id.toLowerCase()
+                );
+                const isThirdGoty = Boolean(
+                  third && crownedGotyGame && third.id.toLowerCase() === crownedGotyGame.id.toLowerCase()
+                );
+                const isGotyOutsideTop3 = Boolean(
+                  crownedGotyGame && !isFirstGoty && !isSecondGoty && !isThirdGoty
+                );
 
                 return (
                   <div className="flex justify-center pt-1">
@@ -1302,10 +1308,18 @@ export function YearWrappedModal({
                                   third ? '-rotate-3' : ''
                                 }`}
                               >
-                                <span className="absolute -top-2.5 z-10 px-1.5 py-0.5 rounded-full bg-slate-300 text-black text-[8.5px] font-black shadow">
-                                  #2
+                                <span
+                                  className={`absolute -top-2.5 z-10 px-1.5 py-0.5 rounded-full text-black text-[8.5px] font-black shadow whitespace-nowrap ${
+                                    isSecondGoty ? 'bg-amber-400' : 'bg-slate-300'
+                                  }`}
+                                >
+                                  {isSecondGoty ? '👑 #2' : '#2'}
                                 </span>
-                                <div className="w-[74px] h-[102px] rounded-xl overflow-hidden bg-zinc-800 border border-slate-300/60 shadow-lg">
+                                <div
+                                  className={`w-[74px] h-[102px] rounded-xl overflow-hidden bg-zinc-800 border shadow-lg ${
+                                    isSecondGoty ? 'border-amber-400/80' : 'border-slate-300/60'
+                                  }`}
+                                >
                                   {second.cover_url ? (
                                     <img
                                       src={second.cover_url}
@@ -1321,10 +1335,10 @@ export function YearWrappedModal({
                               </div>
                             )}
 
-                            {/* #1 GOTY störst i mitten */}
+                            {/* #1 störst i mitten */}
                             <div className={`relative flex flex-col items-center ${second ? 'mb-3' : ''}`}>
                               <span className="absolute -top-3 z-10 px-2 py-0.5 rounded-full bg-amber-400 text-black text-[9px] font-black shadow-md whitespace-nowrap">
-                                {isFirstGoty ? '👑 GOTY' : '👑 #1'}
+                                {isFirstGoty ? '👑 GOTY' : '🏆 #1'}
                               </span>
                               <div className="w-[108px] h-[148px] rounded-2xl overflow-hidden bg-zinc-800 border-2 border-amber-400 shadow-[0_8px_24px_rgba(245,158,11,0.4)]">
                                 {first.cover_url ? (
@@ -1343,10 +1357,18 @@ export function YearWrappedModal({
 
                             {third && (
                               <div className="relative flex flex-col items-center rotate-3">
-                                <span className="absolute -top-2.5 z-10 px-1.5 py-0.5 rounded-full bg-amber-600 text-black text-[8.5px] font-black shadow">
-                                  #3
+                                <span
+                                  className={`absolute -top-2.5 z-10 px-1.5 py-0.5 rounded-full text-black text-[8.5px] font-black shadow whitespace-nowrap ${
+                                    isThirdGoty ? 'bg-amber-400' : 'bg-amber-600'
+                                  }`}
+                                >
+                                  {isThirdGoty ? '👑 #3' : '#3'}
                                 </span>
-                                <div className="w-[74px] h-[102px] rounded-xl overflow-hidden bg-zinc-800 border border-amber-600/70 shadow-lg">
+                                <div
+                                  className={`w-[74px] h-[102px] rounded-xl overflow-hidden bg-zinc-800 border shadow-lg ${
+                                    isThirdGoty ? 'border-amber-400/80' : 'border-amber-600/70'
+                                  }`}
+                                >
                                   {third.cover_url ? (
                                     <img
                                       src={third.cover_url}
@@ -1380,8 +1402,12 @@ export function YearWrappedModal({
                             <div className="w-full rounded-xl bg-white/5 border border-white/10 px-3 py-2 space-y-1.5">
                               {second && (
                                 <div className="flex items-center gap-2 text-xs">
-                                  <span className="px-1.5 py-0.5 rounded-full bg-slate-300 text-black text-[9px] font-black shrink-0">
-                                    #2
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-full text-black text-[9px] font-black shrink-0 ${
+                                      isSecondGoty ? 'bg-amber-400' : 'bg-slate-300'
+                                    }`}
+                                  >
+                                    {isSecondGoty ? '👑 #2' : '#2'}
                                   </span>
                                   <span className="font-semibold text-white/90 truncate flex-1">
                                     {second.title}
@@ -1396,8 +1422,12 @@ export function YearWrappedModal({
                               {second && third && <div className="h-px bg-white/10" />}
                               {third && (
                                 <div className="flex items-center gap-2 text-xs">
-                                  <span className="px-1.5 py-0.5 rounded-full bg-amber-600 text-black text-[9px] font-black shrink-0">
-                                    #3
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-full text-black text-[9px] font-black shrink-0 ${
+                                      isThirdGoty ? 'bg-amber-400' : 'bg-amber-600'
+                                    }`}
+                                  >
+                                    {isThirdGoty ? '👑 #3' : '#3'}
                                   </span>
                                   <span className="font-semibold text-white/90 truncate flex-1">
                                     {third.title}
@@ -1409,6 +1439,17 @@ export function YearWrappedModal({
                                   ) : null}
                                 </div>
                               )}
+                            </div>
+                          )}
+
+                          {isGotyOutsideTop3 && crownedGotyGame && (
+                            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] max-w-full">
+                              <span className="font-black text-amber-400 shrink-0">
+                                👑 GOTY {selectedYear}:
+                              </span>
+                              <span className="font-bold text-white truncate">
+                                {crownedGotyGame.title}
+                              </span>
                             </div>
                           )}
                         </div>

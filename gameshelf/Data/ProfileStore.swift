@@ -247,13 +247,6 @@ final class ProfileStore: ObservableObject {
         let yearKey = String(year)
         if let gameId = gameId {
             gotyByYear[yearKey] = gameId.uuidString
-            // Om användaren redan har en manuell ordning, flytta GOTY till plats #1 så de hålls synkade
-            if var order = wrappedOrderByYear[yearKey], !order.isEmpty {
-                let lower = gameId.uuidString.lowercased()
-                order.removeAll { $0.lowercased() == lower }
-                order.insert(gameId.uuidString, at: 0)
-                wrappedOrderByYear[yearKey] = order
-            }
         } else {
             gotyByYear.removeValue(forKey: yearKey)
         }
@@ -321,23 +314,13 @@ final class ProfileStore: ObservableObject {
             wrappedGamesByYear[yearKey] = current
         }
 
-        // Ta även bort från eventuell manuell rangordning och uppdatera GOTY om spelet låg som #1
-        var nextFirstID: String? = nil
+        // Ta även bort från eventuell manuell rangordning
         if var order = wrappedOrderByYear[yearKey] {
             order.removeAll { $0.lowercased() == lower }
             if order.isEmpty {
                 wrappedOrderByYear.removeValue(forKey: yearKey)
             } else {
                 wrappedOrderByYear[yearKey] = order
-                nextFirstID = order.first
-            }
-        }
-
-        if gotyByYear[yearKey]?.lowercased() == lower {
-            if let next = nextFirstID {
-                gotyByYear[yearKey] = next
-            } else {
-                gotyByYear.removeValue(forKey: yearKey)
             }
         }
     }

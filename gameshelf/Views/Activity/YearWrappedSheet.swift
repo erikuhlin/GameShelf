@@ -28,22 +28,41 @@ struct YearWrappedSheet: View {
         _selectedYear = State(initialValue: initialYear ?? defaultYear)
     }
 
+    private func effectiveReleaseYear(for game: Game) -> Int? {
+        if game.releaseYear > 1970 {
+            return game.releaseYear
+        }
+        if let ts = game.firstReleaseDate {
+            let y = Calendar.current.component(.year, from: Date(timeIntervalSince1970: TimeInterval(ts)))
+            return y > 1970 ? y : nil
+        }
+        return nil
+    }
+
+    private var currentCalendarYear: Int {
+        Calendar.current.component(.year, from: Date())
+    }
+
     private var availableYears: [Int] {
-        let currentYear = Calendar.current.component(.year, from: Date())
+        let currentYear = currentCalendarYear
         var years = Set<Int>([currentYear, currentYear - 1, currentYear - 2])
         for game in store.games {
-            if let y = game.completedYear, y > 1990 {
+            if let y = game.completedYear, y > 1970 {
                 years.insert(y)
             } else if let d = game.completedDate {
                 let y = Calendar.current.component(.year, from: d)
-                years.insert(y)
+                if y > 1970 { years.insert(y) }
+            }
+            // Inkludera utgivningsår för spel användaren spelat/klarat så man kan kora GOTY bakåt i tiden
+            if game.status != .notStarted, let ry = effectiveReleaseYear(for: game), ry <= currentYear {
+                years.insert(ry)
             }
         }
         for key in profile.gotyByYear.keys {
-            if let y = Int(key), y > 1990 { years.insert(y) }
+            if let y = Int(key), y > 1970 { years.insert(y) }
         }
         for key in profile.wrappedGamesByYear.keys {
-            if let y = Int(key), y > 1990 { years.insert(y) }
+            if let y = Int(key), y > 1970 { years.insert(y) }
         }
         return Array(years).sorted(by: >)
     }
@@ -113,9 +132,41 @@ struct YearWrappedSheet: View {
         }
     }
 
-    /// Kandidater för GOTY (endast årets klara spel + spel användaren lagt till i detta spelår)
-    private var candidateGames: [Game] {
-        yearAllGames
+    /// Kandidater för Game of the Year: ENDAST spel som faktiskt släpptes under `selectedYear`
+    /// och som användaren spelat/klarat (eller lagt till i årets Spelår)
+    private var gotyCandidateGames: [Game] {
+        let yearOrderIndex: [UUID: Int] = Dictionary(
+            uniqueKeysWithValues: sortedYearGames.enumerated().map { ($0.element.id, $0.offset) }
+        )
+        let yearAllIDSet = Set(yearAllGames.map(\.id))
+
+        let matching = store.games.filter { game in
+            guard effectiveReleaseYear(for: game) == selectedYear else { return false }
+            return game.status != .notStarted || yearAllIDSet.contains(game.id)
+        }
+
+        return matching.sorted { a, b in
+            let idxA = yearOrderIndex[a.id]
+            let idxB = yearOrderIndex[b.id]
+            if let ia = idxA, let ib = idxB { return ia < ib }
+            if idxA != nil { return true }
+            if idxB != nil { return false }
+
+            let rA = a.rating ?? 0
+            let rB = b.rating ?? 0
+            if rA != rB { return rA > rB }
+
+            let cA = a.status == .completed ? 1 : 0
+            let cB = b.status == .completed ? 1 : 0
+            if cA != cB { return cA > cB }
+
+            return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+        }
+    }
+
+    /// Avgör om detta är ett historiskt år utan egen dagboksaktivitet (rent GOTY Hall of Fame-läge)
+    private var isHistoricalGotyOnlyYear: Bool {
+        selectedYear < currentCalendarYear && yearAllGames.isEmpty
     }
 
     /// Det krönta GOTY-spelet för det valda året
@@ -172,17 +223,21 @@ struct YearWrappedSheet: View {
                     // 1. Årsväljare & Rubrik
                     yearSelectorHeader
 
-                    // 2. GOTY Sektion (Krönt vinnare eller väljare)
+                    // 2. GOTY Sektion (Krönt vinnare eller väljare – endast spel släppta valt år)
                     gotySection
 
-                    // 3. Spelåret i siffror (Wrapped Stats)
-                    wrappedStatsSection
+                    // 3. Spelåret i siffror (döljs om det är ett äldre år utan loggade genomspelningar)
+                    if !isHistoricalGotyOnlyYear {
+                        wrappedStatsSection
+                    }
 
-                    // 4. Spel i ditt Spelår (klara + tillagda pågående/ongoing)
+                    // 4. Spel i ditt Spelår (topplista över klara + tillagda pågående/ongoing)
                     yearGamesListSection
 
-                    // 5. Dela-kort knapp
-                    shareStoryButton
+                    // 5. Dela-kort knapp (visas om det finns spel i spelåret eller ett korat GOTY)
+                    if !yearAllGames.isEmpty || crownedGotyGame != nil {
+                        shareStoryButton
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -259,7 +314,8 @@ struct YearWrappedSheet: View {
 
             Picker("År", selection: $selectedYear) {
                 ForEach(availableYears, id: \.self) { y in
-                    Text("\(y)").tag(y)
+                    let hasGoty = profile.getGoty(forYear: y) != nil
+                    Text(hasGoty ? "\(String(y)) 👑" : "\(String(y))").tag(y)
                 }
             }
             .pickerStyle(.menu)
@@ -276,12 +332,17 @@ struct YearWrappedSheet: View {
     // MARK: - 2. GOTY Sektion
     private var gotySection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text("👑")
                     .font(.title3)
-                Text("Game of the Year \(selectedYear)")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Game of the Year \(String(selectedYear))")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Endast spel släppta \(String(selectedYear)) • Sparas i Hall of Fame")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
 
                 if crownedGotyGame != nil {
@@ -292,23 +353,6 @@ struct YearWrappedSheet: View {
                     }
                     .font(.caption.weight(.bold))
                     .foregroundStyle(Color.amber)
-                } else {
-                    Button {
-                        showingAddGamesSheet = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .bold))
-                            Text("Pågående")
-                                .font(.caption2.weight(.bold))
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Color.amber.opacity(0.16), in: Capsule())
-                        .overlay(Capsule().stroke(Color.amber.opacity(0.35), lineWidth: 1))
-                        .foregroundStyle(Color.amber)
-                    }
-                    .buttonStyle(.plain)
                 }
             }
 
@@ -411,45 +455,28 @@ struct YearWrappedSheet: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    /// Om inget GOTY är valt – visa kandidater att klicka på
+    /// Om inget GOTY är valt – visa kandidater släppta `selectedYear` att klicka på
     private var unselectedGotyPicker: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Klicka på ett spel nedan för att kora din vinnare bland årets klara och tillagda spel:")
+            Text("Välj din vinnare bland spel du spelat som släpptes \(String(selectedYear)):")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            if candidateGames.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "info.circle")
-                            .foregroundStyle(Color.amber)
-                        Text("Inga avklarade spel loggade för \(selectedYear) än. Markera spel som 'Klar' eller lägg till ett pågående / ongoing spel!")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        showingAddGamesSheet = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus.circle.fill")
-                            Text("Lägg till pågående / ongoing spel")
-                                .font(.caption.weight(.bold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(Color.amber, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .foregroundStyle(.black)
-                    }
-                    .buttonStyle(.plain)
+            if gotyCandidateGames.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(Color.amber)
+                    Text("Inga spelade spel släppta \(String(selectedYear)) hittades i biblioteket än. Markera ett \(String(selectedYear))-spel som påbörjat eller klart för att kora GOTY \(String(selectedYear)).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(12)
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(candidateGames) { game in
-                            let isAddedNonCompleted = !yearCompletedIDs.contains(game.id)
+                        ForEach(gotyCandidateGames) { game in
+                            let isNonCompleted = game.status != .completed
                             Button {
                                 selectGoty(game: game)
                             } label: {
@@ -476,7 +503,7 @@ struct YearWrappedSheet: View {
                                         // Överlägg: status (vänster) och betyg (höger)
                                         VStack {
                                             HStack(alignment: .top, spacing: 2) {
-                                                if isAddedNonCompleted {
+                                                if isNonCompleted {
                                                     Text(game.playTypes.contains(.ongoing) && game.status != .playing ? "Ongoing" : game.statusDisplayTitle)
                                                         .font(.system(size: 8, weight: .bold))
                                                         .foregroundStyle(.white)
@@ -514,44 +541,6 @@ struct YearWrappedSheet: View {
                             }
                             .buttonStyle(.plain)
                         }
-
-                        // Kort för att lägga till pågående / ongoing spel direkt i väljaren
-                        Button {
-                            showingAddGamesSheet = true
-                        } label: {
-                            VStack(spacing: 8) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color(.tertiarySystemGroupedBackground).opacity(0.6))
-                                        .frame(width: 90, height: 125)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
-                                                .foregroundStyle(Color.amber.opacity(0.5))
-                                        )
-
-                                    VStack(spacing: 6) {
-                                        Image(systemName: "plus.circle.fill")
-                                            .font(.title2)
-                                            .foregroundStyle(Color.amber)
-                                        Text("Lägg till\npågående")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(.secondary)
-                                            .multilineTextAlignment(.center)
-                                    }
-                                }
-
-                                Text("Ongoing m.m.")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .frame(width: 90, alignment: .center)
-
-                                Text(" ")
-                                    .font(.system(size: 9))
-                            }
-                        }
-                        .buttonStyle(.plain)
                     }
                     .padding(.vertical, 4)
                 }
@@ -563,9 +552,6 @@ struct YearWrappedSheet: View {
         let generator = UIImpactFeedbackGenerator(style: .medium)
         generator.impactOccurred()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
-            if !yearCompletedIDs.contains(game.id) {
-                profile.addWrappedGame(game.id, forYear: selectedYear)
-            }
             profile.setGoty(gameId: game.id, forYear: selectedYear)
         }
     }
@@ -736,7 +722,11 @@ struct YearWrappedSheet: View {
 
             if sortedYearGames.isEmpty {
                 VStack(spacing: 10) {
-                    Text("Inga klara eller tillagda spel för \(selectedYear) än. Lägg till pågående eller ongoing-spel som du vill ha med i årets lista!")
+                    Text(
+                        isHistoricalGotyOnlyYear
+                        ? "Inga spel loggade som avklarade under \(String(selectedYear)). Du kan ändå kora ditt Game of the Year \(String(selectedYear)) ovan för din GOTY Hall of Fame, eller lägga till spel nedan."
+                        : "Inga klara eller tillagda spel för \(String(selectedYear)) än. Lägg till pågående eller ongoing-spel som du vill ha med i årets topplista!"
+                    )
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -765,11 +755,13 @@ struct YearWrappedSheet: View {
                     ForEach(Array(sortedYearGames.enumerated()), id: \.element.id) { index, game in
                         let isGoty = game.id == crownedGotyGame?.id
                         let isManuallyAdded = !yearCompletedIDs.contains(game.id)
+                        let relYear = effectiveReleaseYear(for: game)
+                        let isEligibleForGoty = relYear == selectedYear
 
                         HStack(spacing: 10) {
                             Text("#\(index + 1)")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(isGoty ? Color.amber : Color.secondary)
+                                .foregroundStyle((index == 0 || isGoty) ? Color.amber : Color.secondary)
                                 .frame(width: 22, alignment: .leading)
 
                             if let url = game.coverURL {
@@ -814,7 +806,14 @@ struct YearWrappedSheet: View {
                                 HStack(spacing: 6) {
                                     statusBadge(for: game)
 
-                                    if let plat = game.platforms.first {
+                                    if let ry = relYear, ry != selectedYear {
+                                        Text("Släppt \(String(ry))")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 2)
+                                            .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                                    } else if let plat = game.platforms.first {
                                         Text(plat)
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
@@ -840,18 +839,18 @@ struct YearWrappedSheet: View {
                                     .background(Color.amber.opacity(0.12), in: Capsule())
                                 }
 
-                                if !isGoty {
+                                if !isGoty && isEligibleForGoty {
                                     Button {
                                         selectGoty(game: game)
                                     } label: {
                                         Image(systemName: "crown")
                                             .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(Color.amber)
                                             .padding(6)
-                                            .background(Color(.tertiarySystemGroupedBackground), in: Circle())
+                                            .background(Color.amber.opacity(0.12), in: Circle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel("Kora \(game.title) till Game of the Year")
+                                    .accessibilityLabel("Kora \(game.title) till Game of the Year \(String(selectedYear))")
                                 }
 
                                 if isManuallyAdded {
@@ -1179,8 +1178,8 @@ struct YearWrappedShareView: View {
                             if let second = secondPlace {
                                 podiumSideCover(
                                     game: second,
-                                    rankLabel: "#2",
-                                    accent: Color(hex: "CBD5E1"),
+                                    rankLabel: goty?.id == second.id ? "👑 #2" : "#2",
+                                    accent: goty?.id == second.id ? Color.amber : Color(hex: "CBD5E1"),
                                     rotation: thirdPlace != nil ? -3 : 0
                                 )
                             }
@@ -1201,7 +1200,7 @@ struct YearWrappedShareView: View {
                                     )
                                     .shadow(color: Color.amber.opacity(0.45), radius: 14, y: 5)
 
-                                Text(isFirstPlaceCrownedGoty ? "👑 GOTY" : "👑 #1")
+                                Text(isFirstPlaceCrownedGoty ? "👑 GOTY" : "🏆 #1")
                                     .font(.system(size: 9, weight: .black))
                                     .foregroundStyle(.black)
                                     .padding(.horizontal, 8)
@@ -1215,8 +1214,8 @@ struct YearWrappedShareView: View {
                             if let third = thirdPlace {
                                 podiumSideCover(
                                     game: third,
-                                    rankLabel: "#3",
-                                    accent: Color(hex: "D97706"),
+                                    rankLabel: goty?.id == third.id ? "👑 #3" : "#3",
+                                    accent: goty?.id == third.id ? Color.amber : Color(hex: "D97706"),
                                     rotation: 3
                                 )
                             }
@@ -1243,9 +1242,9 @@ struct YearWrappedShareView: View {
                             VStack(spacing: 6) {
                                 if let second = secondPlace {
                                     runnerUpRow(
-                                        rank: "#2",
+                                        rank: goty?.id == second.id ? "👑 #2" : "#2",
                                         game: second,
-                                        accent: Color(hex: "CBD5E1")
+                                        accent: goty?.id == second.id ? Color.amber : Color(hex: "CBD5E1")
                                     )
                                 }
 
@@ -1256,9 +1255,9 @@ struct YearWrappedShareView: View {
 
                                 if let third = thirdPlace {
                                     runnerUpRow(
-                                        rank: "#3",
+                                        rank: goty?.id == third.id ? "👑 #3" : "#3",
                                         game: third,
-                                        accent: Color(hex: "D97706")
+                                        accent: goty?.id == third.id ? Color.amber : Color(hex: "D97706")
                                     )
                                 }
                             }
@@ -1270,6 +1269,24 @@ struct YearWrappedShareView: View {
                                     .stroke(Color.white.opacity(0.08), lineWidth: 1)
                             )
                             .padding(.horizontal, 20)
+                        }
+
+                        // Om korat GOTY för året inte ligger i topp 3 på Spelåret-listan, lyft fram det separat
+                        if let goty = goty,
+                           goty.id != firstPlace?.id && goty.id != secondPlace?.id && goty.id != thirdPlace?.id {
+                            HStack(spacing: 6) {
+                                Text("👑 GOTY \(String(year)):")
+                                    .font(.system(size: 10, weight: .black))
+                                    .foregroundStyle(Color.amber)
+                                Text(goty.title)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.amber.opacity(0.14), in: Capsule())
+                            .overlay(Capsule().stroke(Color.amber.opacity(0.35), lineWidth: 1))
                         }
                     }
                 }
@@ -1619,15 +1636,27 @@ struct YearWrappedReorderSheet: View {
         _orderedGames = State(initialValue: initialGames)
     }
 
+    private func releaseYear(for game: Game) -> Int? {
+        if game.releaseYear > 1970 { return game.releaseYear }
+        if let ts = game.firstReleaseDate {
+            let y = Calendar.current.component(.year, from: Date(timeIntervalSince1970: TimeInterval(ts)))
+            return y > 1970 ? y : nil
+        }
+        return nil
+    }
+
     private func moveGames(from source: IndexSet, to destination: Int) {
         let previousFirstID = orderedGames.first?.id
         orderedGames.move(fromOffsets: source, toOffset: destination)
-        let newFirstID = orderedGames.first?.id
+        let newFirst = orderedGames.first
 
-        let generator = UIImpactFeedbackGenerator(style: previousFirstID != newFirstID ? .medium : .light)
+        let generator = UIImpactFeedbackGenerator(style: previousFirstID != newFirst?.id ? .medium : .light)
         generator.impactOccurred()
 
-        profile.setWrappedOrder(orderedGames.map(\.id), forYear: year, syncGotyWithFirst: true)
+        // Om det nya #1-spelet släpptes under `year` blir det automatiskt GOTY för året;
+        // äldre spel behåller #1 på Spelåret-topplistan utan att skriva över årets GOTY.
+        let shouldSyncGoty = newFirst.map { releaseYear(for: $0) == year } ?? false
+        profile.setWrappedOrder(orderedGames.map(\.id), forYear: year, syncGotyWithFirst: shouldSyncGoty)
     }
 
     private func resetToDefaultOrder() {
@@ -1649,9 +1678,9 @@ struct YearWrappedReorderSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Text("👑")
+                    Text("🏆")
                         .font(.title3)
-                    Text("Dra i handtagen till höger för att ändra ordning. Plats #1 blir automatiskt ditt Game of the Year.")
+                    Text("Dra i handtagen till höger för att rangordna årets topplista. Om plats #1 släpptes \(String(year)) blir det automatiskt ditt GOTY.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1664,6 +1693,8 @@ struct YearWrappedReorderSheet: View {
                     ForEach(orderedGames) { game in
                         let index = orderedGames.firstIndex(where: { $0.id == game.id }) ?? 0
                         let isFirst = index == 0
+                        let isGoty = profile.getGoty(forYear: year) == game.id
+                        let relYear = releaseYear(for: game)
                         let isCompletedThisYear = yearCompletedIDs.contains(game.id)
                         let statusColor: Color = isCompletedThisYear ? .teal : game.status.color
                         let statusTitle: String = isCompletedThisYear ? game.status.title(for: game.playTypes) : game.statusDisplayTitle
@@ -1671,7 +1702,7 @@ struct YearWrappedReorderSheet: View {
                         HStack(spacing: 10) {
                             Text("#\(index + 1)")
                                 .font(.caption.weight(.black))
-                                .foregroundStyle(isFirst ? Color.amber : Color.secondary)
+                                .foregroundStyle((isFirst || isGoty) ? Color.amber : Color.secondary)
                                 .frame(width: 24, alignment: .leading)
 
                             if let url = game.coverURL {
@@ -1703,7 +1734,7 @@ struct YearWrappedReorderSheet: View {
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
 
-                                    if isFirst {
+                                    if isGoty {
                                         Text("👑 GOTY")
                                             .font(.system(size: 8.5, weight: .black))
                                             .foregroundStyle(.black)
@@ -1725,6 +1756,12 @@ struct YearWrappedReorderSheet: View {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(statusColor.opacity(0.14), in: Capsule())
+
+                                    if let ry = relYear, ry != year {
+                                        Text("Släppt \(String(ry))")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
 
                                     if let r = game.rating, r > 0 {
                                         Text("★ \(r)")

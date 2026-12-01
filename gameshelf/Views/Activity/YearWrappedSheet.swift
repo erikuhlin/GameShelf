@@ -113,13 +113,9 @@ struct YearWrappedSheet: View {
         }
     }
 
-    /// Kandidater för GOTY (årets klara + tillagda pågående; fallback till alla genomspelade om helt tomt)
+    /// Kandidater för GOTY (endast årets klara spel + spel användaren lagt till i detta spelår)
     private var candidateGames: [Game] {
-        if !yearAllGames.isEmpty {
-            return yearAllGames
-        }
-        // Om användaren inte satt datum på spel, visa alla genomspelade titlar så de ändå kan kora GOTY
-        return store.games.filter { $0.status == .completed }
+        yearAllGames
     }
 
     /// Det krönta GOTY-spelet för det valda året
@@ -204,9 +200,19 @@ struct YearWrappedSheet: View {
                 }
             }
             .sheet(isPresented: $showingShareStory) {
+                let shareTop: [Game] = {
+                    if !sortedYearGames.isEmpty {
+                        return Array(sortedYearGames.prefix(3))
+                    }
+                    if let goty = crownedGotyGame {
+                        return [goty]
+                    }
+                    return []
+                }()
                 YearWrappedShareView(
                     year: selectedYear,
                     goty: crownedGotyGame,
+                    topGames: shareTop,
                     completedCount: yearCompletedGames.count,
                     totalHours: totalYearHours,
                     avgRating: averageYearRating,
@@ -940,6 +946,7 @@ struct YearWrappedSheet: View {
 struct YearWrappedShareView: View {
     let year: Int
     let goty: Game?
+    let topGames: [Game]
     let completedCount: Int
     let totalHours: Int
     let avgRating: Double?
@@ -950,9 +957,19 @@ struct YearWrappedShareView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
+    @State private var preloadedCovers: [UUID: UIImage] = [:]
     @State private var renderedImage: UIImage? = nil
     @State private var showingActivitySheet = false
     @State private var isRendering = false
+
+    private var firstPlace: Game? { topGames.indices.contains(0) ? topGames[0] : goty }
+    private var secondPlace: Game? { topGames.indices.contains(1) ? topGames[1] : nil }
+    private var thirdPlace: Game? { topGames.indices.contains(2) ? topGames[2] : nil }
+
+    private var isFirstPlaceCrownedGoty: Bool {
+        guard let first = firstPlace, let goty = goty else { return false }
+        return first.id == goty.id
+    }
 
     var body: some View {
         NavigationStack {
@@ -961,7 +978,7 @@ struct YearWrappedShareView: View {
 
                 // Själva story-kortet
                 storyCardContent
-                    .frame(maxWidth: 340, maxHeight: 580)
+                    .frame(width: 340, height: 580)
                     .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                     .shadow(color: Color.black.opacity(0.5), radius: 25, y: 10)
 
@@ -1011,6 +1028,42 @@ struct YearWrappedShareView: View {
                     ShareActivityView(activityItems: [img])
                 }
             }
+            .task {
+                await preloadTopCovers()
+            }
+        }
+    }
+
+    private func preloadTopCovers() async {
+        let gamesToLoad = Array([firstPlace, secondPlace, thirdPlace].compactMap { $0 })
+        guard !gamesToLoad.isEmpty else { return }
+
+        var images: [UUID: UIImage] = [:]
+        await withTaskGroup(of: (UUID, UIImage?).self) { group in
+            for game in gamesToLoad {
+                guard let url = game.coverURL else { continue }
+                group.addTask {
+                    if let cached = await CoverImageCache.shared.image(for: url) {
+                        return (game.id, cached)
+                    }
+                    if let (data, _) = try? await URLSession.shared.data(from: url),
+                       let img = UIImage(data: data) {
+                        await CoverImageCache.shared.insert(img, data: data, for: url)
+                        return (game.id, img)
+                    }
+                    return (game.id, nil)
+                }
+            }
+
+            for await (id, img) in group {
+                if let img = img {
+                    images[id] = img
+                }
+            }
+        }
+
+        await MainActor.run {
+            self.preloadedCovers = images
         }
     }
 
@@ -1018,6 +1071,10 @@ struct YearWrappedShareView: View {
     private func renderAndShare() async {
         isRendering = true
         defer { isRendering = false }
+
+        if preloadedCovers.isEmpty {
+            await preloadTopCovers()
+        }
 
         let renderer = ImageRenderer(content: storyCardContent.frame(width: 340, height: 580))
         renderer.scale = displayScale > 0 ? displayScale : 3.0
@@ -1029,6 +1086,34 @@ struct YearWrappedShareView: View {
         }
     }
 
+    @ViewBuilder
+    private func coverImage(for game: Game, width: CGFloat, height: CGFloat, cornerRadius: CGFloat) -> some View {
+        Group {
+            if let preloaded = preloadedCovers[game.id] {
+                Image(uiImage: preloaded)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else if let url = game.coverURL {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().aspectRatio(contentMode: .fill)
+                    default:
+                        Color.zinc800
+                    }
+                }
+            } else {
+                Color.zinc800
+                    .overlay(
+                        Image(systemName: "gamecontroller.fill")
+                            .foregroundStyle(.white.opacity(0.28))
+                    )
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
     private var storyCardContent: some View {
         ZStack {
             // Bakgrundsgradient
@@ -1038,23 +1123,23 @@ struct YearWrappedShareView: View {
                 endPoint: .bottomTrailing
             )
 
-            // Subtil textur / cirkelglöd
+            // Subtil gyllene glöd bakom podiumet
             Circle()
-                .fill(Color.amber.opacity(0.15))
+                .fill(Color.amber.opacity(0.18))
                 .frame(width: 260, height: 260)
-                .blur(radius: 60)
-                .offset(y: -120)
+                .blur(radius: 65)
+                .offset(y: -85)
 
-            VStack(spacing: 16) {
+            VStack(spacing: 12) {
                 // Header med användare och Gameshelf
                 HStack {
                     HStack(spacing: 8) {
                         Text(avatarType.contains("preset:") ? "🎮" : "🕹️")
-                            .font(.system(size: 16))
-                            .frame(width: 28, height: 28)
+                            .font(.system(size: 15))
+                            .frame(width: 26, height: 26)
                             .background(Color.white.opacity(0.1), in: Circle())
                         Text(username)
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(.white)
                     }
 
@@ -1062,102 +1147,204 @@ struct YearWrappedShareView: View {
 
                     HStack(spacing: 4) {
                         Image(systemName: "books.vertical.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 10.5))
                             .foregroundStyle(Color.red)
                         Text("GAMESHELF")
-                            .font(.system(size: 10, weight: .black))
+                            .font(.system(size: 9.5, weight: .black))
                             .foregroundStyle(.white.opacity(0.8))
                             .tracking(1.2)
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 24)
+                .padding(.top, 20)
 
                 // Titel
-                VStack(spacing: 4) {
-                    Text("SPELÅRET \(year)")
-                        .font(.system(size: 28, weight: .black))
+                VStack(spacing: 3) {
+                    Text("SPELÅRET \(String(year))")
+                        .font(.system(size: 26, weight: .black))
                         .foregroundStyle(
                             LinearGradient(colors: [.white, Color.amber], startPoint: .topLeading, endPoint: .bottomTrailing)
                         )
-                    Text("WRAPPED")
-                        .font(.system(size: 12, weight: .heavy))
+                    Text(secondPlace != nil ? "WRAPPED • TOPP \(thirdPlace != nil ? "3" : "2")" : "WRAPPED")
+                        .font(.system(size: 10.5, weight: .heavy))
                         .foregroundStyle(Color.amber)
-                        .tracking(4)
+                        .tracking(3.5)
                 }
 
-                // GOTY Framhävning
-                if let goty = goty {
-                    VStack(spacing: 8) {
-                        ZStack(alignment: .topTrailing) {
-                            if let url = goty.coverURL {
-                                AsyncImage(url: url) { phase in
-                                    switch phase {
-                                    case .success(let image):
-                                        image.resizable().aspectRatio(contentMode: .fill)
-                                    default:
-                                        Color.zinc800
-                                    }
-                                }
-                                .frame(width: 110, height: 150)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(Color.amber, lineWidth: 2)
+                // Topp 3 Podium / GOTY Showcase
+                if let first = firstPlace {
+                    VStack(spacing: 10) {
+                        // Omslags-podium (#2 vänster, #1 GOTY störst i mitten, #3 höger)
+                        HStack(alignment: .bottom, spacing: 10) {
+                            if let second = secondPlace {
+                                podiumSideCover(
+                                    game: second,
+                                    rankLabel: "#2",
+                                    accent: Color(hex: "CBD5E1"),
+                                    rotation: thirdPlace != nil ? -3 : 0
                                 )
-                                .shadow(color: Color.amber.opacity(0.4), radius: 12, y: 4)
                             }
 
-                            Text("👑 GOTY")
-                                .font(.system(size: 9, weight: .black))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Color.amber, in: Capsule())
-                                .offset(x: 8, y: -8)
+                            // #1 GOTY – störst och upphöjd i mitten
+                            ZStack(alignment: .top) {
+                                coverImage(for: first, width: 112, height: 152, cornerRadius: 15)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                            .stroke(
+                                                LinearGradient(
+                                                    colors: [Color.amber, Color(hex: "FDE68A"), Color.amber],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                ),
+                                                lineWidth: 2.2
+                                            )
+                                    )
+                                    .shadow(color: Color.amber.opacity(0.45), radius: 14, y: 5)
+
+                                Text(isFirstPlaceCrownedGoty ? "👑 GOTY" : "👑 #1")
+                                    .font(.system(size: 9, weight: .black))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.amber, in: Capsule())
+                                    .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+                                    .offset(y: -10)
+                            }
+                            .padding(.bottom, secondPlace != nil ? 12 : 0)
+
+                            if let third = thirdPlace {
+                                podiumSideCover(
+                                    game: third,
+                                    rankLabel: "#3",
+                                    accent: Color(hex: "D97706"),
+                                    rotation: 3
+                                )
+                            }
+                        }
+                        .padding(.top, 10)
+
+                        // #1 Titel & betyg
+                        VStack(spacing: 2) {
+                            Text(first.title)
+                                .font(.system(size: 15, weight: .heavy))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .frame(maxWidth: 280)
+
+                            if let r = first.rating, r > 0 {
+                                Text("★ \(r) / 10")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(Color.amber)
+                            }
                         }
 
-                        Text(goty.title)
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .frame(maxWidth: 240)
+                        // Kompakt lista för #2 och #3 med fulla titlar
+                        if secondPlace != nil || thirdPlace != nil {
+                            VStack(spacing: 6) {
+                                if let second = secondPlace {
+                                    runnerUpRow(
+                                        rank: "#2",
+                                        game: second,
+                                        accent: Color(hex: "CBD5E1")
+                                    )
+                                }
 
-                        if let r = goty.rating {
-                            Text("★ \(r) / 10 Personligt Betyg")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Color.amber)
+                                if secondPlace != nil && thirdPlace != nil {
+                                    Divider()
+                                        .background(Color.white.opacity(0.09))
+                                }
+
+                                if let third = thirdPlace {
+                                    runnerUpRow(
+                                        rank: "#3",
+                                        game: third,
+                                        accent: Color(hex: "D97706")
+                                    )
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                            )
+                            .padding(.horizontal, 20)
                         }
                     }
-                    .padding(.vertical, 6)
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 // Statistik-ruta i botten
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     HStack {
                         miniStat(value: "\(completedCount)", label: "Genomspelade")
-                        Divider().background(Color.white.opacity(0.1)).frame(height: 30)
+                        Divider().background(Color.white.opacity(0.1)).frame(height: 28)
                         miniStat(value: totalHours > 0 ? "\(totalHours)h" : "—", label: "Speltid")
-                        Divider().background(Color.white.opacity(0.1)).frame(height: 30)
+                        Divider().background(Color.white.opacity(0.1)).frame(height: 28)
                         miniStat(value: avgRating.map { String(format: "%.1f", $0) } ?? "—", label: "Snittbetyg")
                     }
 
                     if let genre = topGenre {
                         Text("Favoritgenre: \(genre)")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.7))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.65))
                     }
                 }
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
                 .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .stroke(Color.white.opacity(0.1), lineWidth: 1)
                 )
                 .padding(.horizontal, 20)
-                .padding(.bottom, 24)
+                .padding(.bottom, 20)
+            }
+        }
+    }
+
+    private func podiumSideCover(game: Game, rankLabel: String, accent: Color, rotation: Double) -> some View {
+        ZStack(alignment: .top) {
+            coverImage(for: game, width: 76, height: 104, cornerRadius: 11)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(accent.opacity(0.65), lineWidth: 1.4)
+                )
+                .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
+
+            Text(rankLabel)
+                .font(.system(size: 8.5, weight: .black))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(accent, in: Capsule())
+                .offset(y: -8)
+        }
+        .rotationEffect(.degrees(rotation))
+    }
+
+    private func runnerUpRow(rank: String, game: Game, accent: Color) -> some View {
+        HStack(spacing: 8) {
+            Text(rank)
+                .font(.system(size: 10, weight: .black))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(accent, in: Capsule())
+
+            Text(game.title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if let r = game.rating, r > 0 {
+                Text("★ \(r)")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(accent)
             }
         }
     }
@@ -1165,7 +1352,7 @@ struct YearWrappedShareView: View {
     private func miniStat(value: String, label: String) -> some View {
         VStack(spacing: 2) {
             Text(value)
-                .font(.system(size: 17, weight: .heavy))
+                .font(.system(size: 16, weight: .heavy))
                 .foregroundStyle(.white)
             Text(label)
                 .font(.system(size: 9.5, weight: .medium))

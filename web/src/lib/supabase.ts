@@ -83,6 +83,15 @@ export function normalizeLocalGame(g: any): Game {
       ? storedTypes
       : inferPlayTypes({ title, genres });
 
+  // Rensa bort gammal auto-stämplad completed_date (som tidigare råkade sättas till updated_at/created_at för Spelminnen utan klardatum)
+  const sanitizedCompletedDate =
+    g.completed_year === null &&
+    !meta.completed_date &&
+    g.completed_date &&
+    (g.completed_date === g.updated_at || g.completed_date === g.created_at)
+      ? null
+      : g.completed_date;
+
   return {
     ...g,
     id: g.id || crypto.randomUUID(),
@@ -98,6 +107,7 @@ export function normalizeLocalGame(g: any): Game {
     play_types: playTypes,
     notes: cleanNotes,
     todos: Array.isArray(g.todos) ? g.todos : [],
+    completed_date: sanitizedCompletedDate,
   };
 }
 
@@ -151,12 +161,6 @@ export async function updateUserGameInSupabase(
 export function mapSupabaseGame(row: any): Game {
   const mapped = normalizeLocalGame(row);
   const isCompleted = mapped.status === 'completed' || (row.status as string) === 'Klar';
-  const currentYear = new Date().getFullYear();
-  const fallbackYear = row.updated_at
-    ? new Date(row.updated_at).getFullYear()
-    : row.created_at
-    ? new Date(row.created_at).getFullYear()
-    : currentYear;
 
   const { meta } = unpackGameNotes(row.notes);
   const completedYear =
@@ -166,10 +170,9 @@ export function mapSupabaseGame(row: any): Game {
       ? Number(row.completed_year)
       : null;
 
-  const completedDate =
-    meta.completed_date ||
-    row.completed_date ||
-    (isCompleted ? row.updated_at || row.created_at || new Date().toISOString() : null);
+  // Matcha iOS: sätt endast completed_date om ett faktiskt klardatum finns loggat
+  // (fall INTE tillbaka på updated_at/created_at, då hamnar Spelminnen felaktigt i årets Spelår)
+  const completedDate = meta.completed_date || row.completed_date || null;
 
   return {
     ...mapped,

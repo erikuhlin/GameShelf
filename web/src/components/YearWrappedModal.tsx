@@ -53,6 +53,7 @@ export function YearWrappedModal({
   const defaultYear = new Date().getMonth() === 0 ? currentYear - 1 : currentYear;
   const [selectedYear, setSelectedYear] = useState<number>(initialYear || defaultYear);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showShareCardPreview, setShowShareCardPreview] = useState(false);
 
   // Lägg till pågående / ongoing spel-väljare
   const [showAddGamesPicker, setShowAddGamesPicker] = useState(false);
@@ -91,11 +92,12 @@ export function YearWrappedModal({
   const availableYears = useMemo(() => {
     const years = new Set<number>([currentYear, currentYear - 1, currentYear - 2]);
     games.forEach((g) => {
-      if (g.completed_year) {
+      if (g.status !== 'completed') return;
+      if (g.completed_year && g.completed_year > 1990) {
         years.add(g.completed_year);
-      } else if (g.completed_date) {
+      } else if (g.completed_year === undefined && g.completed_date) {
         const y = new Date(g.completed_date).getFullYear();
-        if (!isNaN(y)) years.add(y);
+        if (!isNaN(y) && y > 1990) years.add(y);
       }
     });
     Object.keys(profile?.gotyByYear || {}).forEach((k) => {
@@ -109,11 +111,14 @@ export function YearWrappedModal({
     return Array.from(years).sort((a, b) => b - a);
   }, [games, currentYear, profile?.gotyByYear, profile?.wrappedGamesByYear]);
 
-  // Spel som avklarats under det valda året
+  // Spel som avklarats under det valda året (respektera uttryckligt completed_year och undvik Spelminnen utan år)
   const yearCompletedGames = useMemo(() => {
     return games.filter((g) => {
       if (g.status !== 'completed') return false;
-      if (g.completed_year === selectedYear) return true;
+      if (g.completed_year !== undefined) {
+        if (g.completed_year === null || g.completed_year <= 0) return false;
+        return g.completed_year === selectedYear;
+      }
       if (g.completed_date) {
         const y = new Date(g.completed_date).getFullYear();
         return y === selectedYear;
@@ -141,16 +146,13 @@ export function YearWrappedModal({
     );
   }, [games, yearCompletedIdSet, addedIdsForYear]);
 
-  // Alla spel i årets Spelår (avklarade detta år + tillagda pågående/ongoing)
+  // Alla spel i årets Spelår (enbart avklarade detta år + manuellt tillagda)
   const yearAllGames = useMemo(() => {
     return [...yearCompletedGames, ...yearAddedGames];
   }, [yearCompletedGames, yearAddedGames]);
 
-  // Kandidater för GOTY (årets klara + tillagda pågående; om helt tomt, fallback till alla genomspelade)
-  const candidateGames = useMemo(() => {
-    if (yearAllGames.length > 0) return yearAllGames;
-    return games.filter((g) => g.status === 'completed');
-  }, [yearAllGames, games]);
+  // Kandidater för GOTY (endast årets klara spel + spel användaren lagt till i detta spelår)
+  const candidateGames = yearAllGames;
 
   // Krönt GOTY för valt år (skiftlägesokänslig matchning för synk med iOS)
   const crownedGotyGame = useMemo(() => {
@@ -444,11 +446,26 @@ export function YearWrappedModal({
   };
 
   const handleCopyStoryText = () => {
+    const top3 = sortedYearGames.length > 0
+      ? sortedYearGames.slice(0, 3)
+      : crownedGotyGame
+      ? [crownedGotyGame]
+      : [];
     const addedSuffix =
       yearAddedGames.length > 0 ? ` (+${yearAddedGames.length} pågående/ongoing)` : '';
-    const text = `🏆 Mitt Spelår ${selectedYear} Wrapped på Gameshelf!\n👑 Årets Spel (GOTY): ${
-      crownedGotyGame ? crownedGotyGame.title : 'Ej vald än'
-    }\n🎮 Genomspelade: ${yearCompletedGames.length} spel${addedSuffix}\n⏱️ Total speltid: ${
+    const podiumLines: string[] = [];
+    if (top3[0]) {
+      const label = crownedGotyGame && top3[0].id.toLowerCase() === crownedGotyGame.id.toLowerCase()
+        ? '👑 #1 GOTY'
+        : '👑 #1';
+      podiumLines.push(`${label}: ${top3[0].title}`);
+    } else {
+      podiumLines.push('👑 Årets Spel (GOTY): Ej vald än');
+    }
+    if (top3[1]) podiumLines.push(`🥈 #2: ${top3[1].title}`);
+    if (top3[2]) podiumLines.push(`🥉 #3: ${top3[2].title}`);
+
+    const text = `🏆 Mitt Spelår ${selectedYear} Wrapped på Gameshelf!\n${podiumLines.join('\n')}\n🎮 Genomspelade: ${yearCompletedGames.length} spel${addedSuffix}\n⏱️ Total speltid: ${
       totalYearHours > 0 ? totalYearHours + ' timmar' : '—'
     }\n⭐ Snittbetyg: ${averageYearRating ? averageYearRating + '/10' : '—'}\n#Gameshelf #GOTY #SpelåretWrapped`;
 
@@ -1193,31 +1210,242 @@ export function YearWrappedModal({
             </div>
 
             {/* 4. STORY CARD PREVIEW & DELA */}
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div>
-                <h4 className="font-bold text-sm text-white flex items-center gap-1.5">
-                  <Share2 className="w-4 h-4 text-amber-400" />
-                  <span>Dela ditt Spelår Wrapped</span>
-                </h4>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Visa upp ditt personliga GOTY och dina siffror för vänner och i sociala medier!
-                </p>
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-4">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="font-bold text-sm text-white flex items-center gap-1.5">
+                    <Share2 className="w-4 h-4 text-amber-400" />
+                    <span>Dela ditt Spelår Wrapped</span>
+                  </h4>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Visa upp din Topp 3-podium, GOTY och dina siffror för vänner!
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setShowShareCardPreview((v) => !v)}
+                    className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-bold text-amber-300 transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    <span>{showShareCardPreview ? 'Dölj delningskort' : 'Visa delningskort'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleCopyStoryText}
+                    className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedLink ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Share2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedLink ? 'Kopierat!' : 'Kopiera text'}</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleCopyStoryText}
-                  className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 transition flex items-center gap-1.5 cursor-pointer"
-                >
-                  {copiedLink ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  ) : (
-                    <Share2 className="w-3.5 h-3.5" />
-                  )}
-                  <span>{copiedLink ? 'Kopierat!' : 'Kopiera sammanfattning'}</span>
-                </button>
-              </div>
+              {showShareCardPreview && (() => {
+                const top3 =
+                  sortedYearGames.length > 0
+                    ? sortedYearGames.slice(0, 3)
+                    : crownedGotyGame
+                    ? [crownedGotyGame]
+                    : [];
+                const first = top3[0] || null;
+                const second = top3[1] || null;
+                const third = top3[2] || null;
+                const isFirstGoty = Boolean(
+                  first && crownedGotyGame && first.id.toLowerCase() === crownedGotyGame.id.toLowerCase()
+                );
+
+                return (
+                  <div className="flex justify-center pt-1">
+                    <div className="relative w-full max-w-[340px] rounded-[28px] overflow-hidden border border-amber-500/30 bg-gradient-to-br from-[#1a1306] via-[#0d0e12] to-[#17090b] p-5 shadow-2xl flex flex-col gap-3.5">
+                      {/* Subtil glöd */}
+                      <div className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 w-60 h-60 rounded-full bg-amber-500/15 blur-3xl" />
+
+                      {/* Header */}
+                      <div className="relative flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-xs">
+                            🎮
+                          </span>
+                          <span className="text-xs font-bold text-white">
+                            {profile?.username || 'Spelare'}
+                          </span>
+                        </div>
+                        <span className="text-[9.5px] font-black tracking-widest text-white/80 uppercase">
+                          GAMESHELF
+                        </span>
+                      </div>
+
+                      {/* Titel */}
+                      <div className="relative text-center">
+                        <div className="text-2xl font-black bg-gradient-to-r from-white to-amber-400 bg-clip-text text-transparent">
+                          SPELÅRET {selectedYear}
+                        </div>
+                        <div className="text-[10px] font-extrabold tracking-[0.28em] text-amber-400 uppercase mt-0.5">
+                          {second ? `WRAPPED • TOPP ${third ? '3' : '2'}` : 'WRAPPED'}
+                        </div>
+                      </div>
+
+                      {/* Podium Topp 3 */}
+                      {first && (
+                        <div className="relative flex flex-col items-center gap-2.5 pt-2">
+                          <div className="flex items-end justify-center gap-2.5">
+                            {second && (
+                              <div
+                                className={`relative flex flex-col items-center ${
+                                  third ? '-rotate-3' : ''
+                                }`}
+                              >
+                                <span className="absolute -top-2.5 z-10 px-1.5 py-0.5 rounded-full bg-slate-300 text-black text-[8.5px] font-black shadow">
+                                  #2
+                                </span>
+                                <div className="w-[74px] h-[102px] rounded-xl overflow-hidden bg-zinc-800 border border-slate-300/60 shadow-lg">
+                                  {second.cover_url ? (
+                                    <img
+                                      src={second.cover_url}
+                                      alt={second.title}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-zinc-500">
+                                      🎮
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* #1 GOTY störst i mitten */}
+                            <div className={`relative flex flex-col items-center ${second ? 'mb-3' : ''}`}>
+                              <span className="absolute -top-3 z-10 px-2 py-0.5 rounded-full bg-amber-400 text-black text-[9px] font-black shadow-md whitespace-nowrap">
+                                {isFirstGoty ? '👑 GOTY' : '👑 #1'}
+                              </span>
+                              <div className="w-[108px] h-[148px] rounded-2xl overflow-hidden bg-zinc-800 border-2 border-amber-400 shadow-[0_8px_24px_rgba(245,158,11,0.4)]">
+                                {first.cover_url ? (
+                                  <img
+                                    src={first.cover_url}
+                                    alt={first.title}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center text-zinc-500 text-xl">
+                                    🎮
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {third && (
+                              <div className="relative flex flex-col items-center rotate-3">
+                                <span className="absolute -top-2.5 z-10 px-1.5 py-0.5 rounded-full bg-amber-600 text-black text-[8.5px] font-black shadow">
+                                  #3
+                                </span>
+                                <div className="w-[74px] h-[102px] rounded-xl overflow-hidden bg-zinc-800 border border-amber-600/70 shadow-lg">
+                                  {third.cover_url ? (
+                                    <img
+                                      src={third.cover_url}
+                                      alt={third.title}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-zinc-500">
+                                      🎮
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* #1 Titel & betyg */}
+                          <div className="text-center max-w-full px-1">
+                            <div className="text-sm font-extrabold text-white truncate">
+                              {first.title}
+                            </div>
+                            {first.rating && first.rating > 0 ? (
+                              <div className="text-[11px] font-bold text-amber-400">
+                                ★ {first.rating} / 10
+                              </div>
+                            ) : null}
+                          </div>
+
+                          {/* #2 & #3 Kompakt lista */}
+                          {(second || third) && (
+                            <div className="w-full rounded-xl bg-white/5 border border-white/10 px-3 py-2 space-y-1.5">
+                              {second && (
+                                <div className="flex items-center gap-2 text-xs">
+                                  <span className="px-1.5 py-0.5 rounded-full bg-slate-300 text-black text-[9px] font-black shrink-0">
+                                    #2
+                                  </span>
+                                  <span className="font-semibold text-white/90 truncate flex-1">
+                                    {second.title}
+                                  </span>
+                                  {second.rating && second.rating > 0 ? (
+                                    <span className="text-[10.5px] font-bold text-slate-300 shrink-0">
+                                      ★ {second.rating}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              )}
+                              {second && third && <div className="h-px bg-white/10" />}
+                              {third && (
+                                <div className="flex items-center gap-2 text-xs">
+                                  <span className="px-1.5 py-0.5 rounded-full bg-amber-600 text-black text-[9px] font-black shrink-0">
+                                    #3
+                                  </span>
+                                  <span className="font-semibold text-white/90 truncate flex-1">
+                                    {third.title}
+                                  </span>
+                                  {third.rating && third.rating > 0 ? (
+                                    <span className="text-[10.5px] font-bold text-amber-500 shrink-0">
+                                      ★ {third.rating}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Botten-statistik */}
+                      <div className="relative rounded-2xl bg-white/5 border border-white/10 p-3 space-y-2 mt-1">
+                        <div className="grid grid-cols-3 divide-x divide-white/10 text-center">
+                          <div>
+                            <div className="text-base font-black text-white">
+                              {yearCompletedGames.length}
+                            </div>
+                            <div className="text-[9.5px] text-white/60">Genomspelade</div>
+                          </div>
+                          <div>
+                            <div className="text-base font-black text-white">
+                              {totalYearHours > 0 ? `${totalYearHours}h` : '—'}
+                            </div>
+                            <div className="text-[9.5px] text-white/60">Speltid</div>
+                          </div>
+                          <div>
+                            <div className="text-base font-black text-white">
+                              {averageYearRating || '—'}
+                            </div>
+                            <div className="text-[9.5px] text-white/60">Snittbetyg</div>
+                          </div>
+                        </div>
+                        {topGenre && (
+                          <div className="text-center text-[10px] text-white/65">
+                            Favoritgenre: {topGenre}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}

@@ -1,6 +1,10 @@
 import { GameStoryProgress } from '@/types/game';
 
 export interface RemoteDetails {
+  coverUrl?: string | null;
+  genres?: string[];
+  platforms?: string[];
+  releaseYear?: number | null;
   summary?: string;
   storyline?: string;
   screenshots?: Array<{ id: number; url: string; fullUrl: string }>;

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Game,
   GameCollection,
@@ -38,6 +38,7 @@ import {
   COMMON_PLATFORMS,
   formatRelativeTime,
 } from './game-detail/types';
+import { GameDetailTopBar } from './game-detail/GameDetailTopBar';
 import { GameDetailHero } from './game-detail/GameDetailHero';
 import { GameControlSidebar } from './game-detail/GameControlSidebar';
 import { GameMediaAndInfo } from './game-detail/GameMediaAndInfo';
@@ -91,21 +92,44 @@ function GameDetailModalContent({
 }: GameDetailModalProps & { game: Game }) {
   const [activeGame, setActiveGame] = useState<Game>(initialGame);
   const [navHistory, setNavHistory] = useState<Game[]>([]);
-  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
+  const [showCompactTitle, setShowCompactTitle] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  // Förhindrar att navHistory rensas när onSelectGame uppdaterar initialGame efter intern navigering
+  const internalNavTargetIdRef = useRef<string | null>(null);
+
+  // Lås sidans bakgrundsscroll medan modalen är öppen
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
 
   useEffect(() => {
+    if (internalNavTargetIdRef.current === initialGame.id) {
+      internalNavTargetIdRef.current = null;
+      setActiveGame(initialGame);
+      return;
+    }
     setActiveGame(initialGame);
     setNavHistory([]);
   }, [initialGame.id]);
 
   const game = activeGame;
 
-  // Skrolla upp till toppen när spelet byts
+  // Skrolla upp till toppen och återställ top-bar-titel när spelet byts
   useEffect(() => {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
+    setShowCompactTitle(false);
   }, [game.id]);
+
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const scrolled = e.currentTarget.scrollTop > 180;
+    setShowCompactTitle((prev) => (prev === scrolled ? prev : scrolled));
+  }, []);
 
   const matchingGame = libraryGames?.find(
     (g) => g.id === game.id || (game.igdb_id && g.igdb_id === game.igdb_id)
@@ -178,16 +202,38 @@ function GameDetailModalContent({
     effectiveGame.first_release_date || null
   );
 
+  // Sammanslagna visningsvärden med IGDB-fallbacks (viktigt för bl.a. liknande spel)
+  const displayCoverUrl = effectiveGame.cover_url || remoteDetails?.coverUrl || null;
+  const displayGenres = useMemo(() => {
+    if (effectiveGame.genres && effectiveGame.genres.length > 0) return effectiveGame.genres;
+    return remoteDetails?.genres || [];
+  }, [effectiveGame.genres, remoteDetails?.genres]);
+
+  const displayPlatforms = useMemo(() => {
+    if (platforms.length > 0) return platforms;
+    return remoteDetails?.platforms || [];
+  }, [platforms, remoteDetails?.platforms]);
+
+  const displayReleaseYear = useMemo(() => {
+    if (effectiveGame.release_year) return effectiveGame.release_year;
+    if (remoteDetails?.releaseYear) return remoteDetails.releaseYear;
+    if (liveReleaseDate) return new Date(liveReleaseDate * 1000).getFullYear();
+    return null;
+  }, [effectiveGame.release_year, remoteDetails?.releaseYear, liveReleaseDate]);
+
   const availablePlatformChoices = useMemo(() => {
     const list: string[] = [];
     (platforms || []).forEach((p) => {
+      if (p && !list.includes(p)) list.push(p);
+    });
+    (remoteDetails?.platforms || []).forEach((p) => {
       if (p && !list.includes(p)) list.push(p);
     });
     COMMON_PLATFORMS.forEach((c) => {
       if (!list.includes(c)) list.push(c);
     });
     return list;
-  }, [platforms]);
+  }, [platforms, remoteDetails?.platforms]);
 
   const fetchSteamReviews = useCallback(
     (appId?: string | null, title?: string | null) => {
@@ -299,6 +345,13 @@ function GameDetailModalContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game.id, game.title, game.igdb_id]);
 
+  // Uppdatera butikslänkar när IGDB-plattformar laddats in för t.ex. liknande spel
+  useEffect(() => {
+    if (displayPlatforms.length > 0) {
+      setStoreLinks(getStoreLinks({ ...effectiveGame, platforms: displayPlatforms }, deal));
+    }
+  }, [displayPlatforms, deal, effectiveGame]);
+
   // Synka lokal state när spelobjektet uppdateras utifrån (t.ex. Supabase Realtime)
   useEffect(() => {
     setTodos(effectiveGame.todos || []);
@@ -400,7 +453,22 @@ function GameDetailModalContent({
           const liveAggregated = detailsData.aggregated_rating ?? null;
           const liveTotal = detailsData.total_rating ?? null;
 
+          const parsedGenres: string[] = Array.isArray(detailsData.genres)
+            ? detailsData.genres
+                .map((g: any) => (typeof g === 'string' ? g : g?.name))
+                .filter(Boolean)
+            : [];
+          const parsedPlatforms: string[] = Array.isArray(detailsData.platforms)
+            ? detailsData.platforms
+                .map((p: any) => (typeof p === 'string' ? p : p?.name))
+                .filter(Boolean)
+            : [];
+
           setRemoteDetails({
+            coverUrl: detailsData.cover_url || detailsData.cover?.url || null,
+            genres: parsedGenres,
+            platforms: parsedPlatforms,
+            releaseYear: date ? new Date(date * 1000).getFullYear() : null,
             summary: detailsData.summary || detailsData.storyline || '',
             storyline: detailsData.storyline || '',
             screenshots: detailsData.screenshots || [],
@@ -479,6 +547,8 @@ function GameDetailModalContent({
   const saveGameUpdates = async (updates: Partial<Game>) => {
     const currentStateGame: Game = {
       ...effectiveGame,
+      cover_url: displayCoverUrl || effectiveGame.cover_url,
+      genres: displayGenres,
       status,
       is_backlog: isBacklog,
       completed_year: completedYear,
@@ -641,7 +711,7 @@ function GameDetailModalContent({
       newIsBacklog = true;
     } else if (choice === 'completed') {
       newStatus = 'completed';
-      newCompletedYear = game.release_year ?? null;
+      newCompletedYear = displayReleaseYear ?? null;
       newCompletedDate = null;
       newStoryProg = 'completed';
     }
@@ -654,6 +724,9 @@ function GameDetailModalContent({
       completed_date: newCompletedDate,
       last_played_date: newLastPlayed,
       story_progress: newStoryProg,
+      cover_url: displayCoverUrl || game.cover_url,
+      genres: displayGenres,
+      platforms: displayPlatforms,
     };
 
     setStatus(newStatus);
@@ -686,6 +759,9 @@ function GameDetailModalContent({
   const handleAddToWishlist = () => {
     const wishlistGame: Game = {
       ...game,
+      cover_url: displayCoverUrl || game.cover_url,
+      genres: displayGenres,
+      platforms: displayPlatforms,
       is_owned: false,
       is_backlog: false,
       status: 'notStarted',
@@ -745,7 +821,9 @@ function GameDetailModalContent({
       updated_at: new Date().toISOString(),
     };
 
-    setNavHistory((prev) => [...prev, game]);
+    // Markera som intern navigering så navHistory inte rensas när onSelectGame propagerar tillbaka
+    internalNavTargetIdRef.current = targetGame.id;
+    setNavHistory((prev) => [...prev, effectiveGame]);
     setActiveGame(targetGame);
     onSelectGame?.(targetGame);
   };
@@ -753,10 +831,11 @@ function GameDetailModalContent({
   const handleBack = () => {
     if (navHistory.length > 0) {
       const prev = navHistory[navHistory.length - 1];
+      internalNavTargetIdRef.current = prev.id;
       setNavHistory((h) => h.slice(0, -1));
       setActiveGame(prev);
       onSelectGame?.(prev);
-    } else if (backLabel) {
+    } else {
       onClose();
     }
   };
@@ -801,27 +880,18 @@ function GameDetailModalContent({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-4 md:p-6 bg-black/85 backdrop-blur-md overflow-y-auto"
+      className="fixed inset-0 z-[80] flex items-center justify-center p-0 sm:p-4 md:p-6 bg-black/85 backdrop-blur-md overflow-hidden"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      {/* Huvudcontainer: Bred 2-kolumns Cinematic Editorial */}
-      <div
-        ref={scrollContainerRef}
-        className="relative bg-[#0d0e12] border border-white/[0.1] rounded-2xl md:rounded-3xl max-w-6xl w-full max-h-[94vh] overflow-y-auto shadow-[0_30px_100px_rgba(0,0,0,0.85)] flex flex-col"
-      >
-        {/* 1. Stämningsfull Artwork Hero */}
-        <GameDetailHero
+      {/* Huvudcontainer: Fast toppbar + EN enda enhetlig scrollyta */}
+      <div className="relative bg-[#0d0e12] sm:border border-white/[0.1] rounded-none sm:rounded-2xl md:rounded-3xl max-w-6xl w-full h-[100dvh] sm:h-auto sm:max-h-[92vh] shadow-[0_30px_100px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden">
+        {/* 1. Fast Top Bar (alltid synlig med Tillbaka, titel vid scroll, Fokusmål, Dela, ··· & Stäng) */}
+        <GameDetailTopBar
           game={effectiveGame}
-          remoteDetails={remoteDetails}
-          steamData={steamData}
-          metacriticData={metacriticData}
-          playerRating={playerRating}
-          criticRating={criticRating}
-          userRating={rating}
-          playTypes={playTypes}
-          toplistBadge={toplistBadge}
+          coverUrl={displayCoverUrl}
+          showCompactTitle={showCompactTitle}
           isOwned={isOwned}
           isWishlist={isWishlist}
           isTargetGoal={isTargetGoal}
@@ -833,363 +903,390 @@ function GameDetailModalContent({
             onToggleTargetGoal ? () => onToggleTargetGoal(effectiveGame.id) : undefined
           }
           onOpenShare={() => setIsShareModalOpen(true)}
-          onOpenRatings={() => setShowRatingsModal(true)}
-          onOpenCoverLightbox={() => {
-            if (effectiveGame.cover_url) {
-              setLightboxState({
-                images: [{ url: effectiveGame.cover_url, caption: effectiveGame.title }],
-                index: 0,
-              });
-            }
-          }}
-          onOpenCompany={onOpenCompany}
           onMoveToWishlist={handleMoveToWishlist}
           onRequestDelete={() => setShowDeleteConfirm(true)}
         />
 
-        {/* 2. Tvåkolumns Editorial Body (Inga hårda flikar!) */}
-        <div className="px-4 sm:px-7 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* VÄNSTER HUVUDKOLUMN (8 kolumner på desktop) */}
-          <div className="lg:col-span-8 space-y-6 order-2 lg:order-1 min-w-0">
-            {/* Nedräkning för kommande spel */}
-            <ReleaseCountdownBanner
-              releaseDate={liveReleaseDate}
-              releaseYear={game.release_year ?? effectiveGame?.release_year ?? null}
-              isInWishlist={isWishlist}
-            />
+        {/* 2. En enda gemensam scrollyta för både Hero och 2-kolumnsinnehållet */}
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain"
+        >
+          {/* Stämningsfull Artwork Hero (block-element — kan aldrig klämmas ihop!) */}
+          <GameDetailHero
+            game={effectiveGame}
+            coverUrl={displayCoverUrl}
+            displayGenres={displayGenres}
+            displayReleaseYear={displayReleaseYear}
+            remoteDetails={remoteDetails}
+            steamData={steamData}
+            metacriticData={metacriticData}
+            playerRating={playerRating}
+            criticRating={criticRating}
+            userRating={rating}
+            playTypes={playTypes}
+            toplistBadge={toplistBadge}
+            onOpenRatings={() => setShowRatingsModal(true)}
+            onOpenCoverLightbox={() => {
+              if (displayCoverUrl) {
+                setLightboxState({
+                  images: [{ url: displayCoverUrl, caption: effectiveGame.title }],
+                  index: 0,
+                });
+              }
+            }}
+            onOpenCompany={onOpenCompany}
+          />
 
-            {/* Aktiv rea & butiker (framträdande när man överväger köp / på önskelista) */}
-            {(isPreview || isWishlist) && ((deal && deal.isOnSale) || storeLinks.length > 0) && (
-              <div className="space-y-3">
-                {deal && deal.isOnSale && (
-                  <div className="p-4 sm:p-5 bg-gradient-to-r from-orange-950/40 via-[#161519] to-[#14161d] border border-orange-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-orange-400">
-                          <Flame className="w-4 h-4 fill-current text-orange-500" />
-                          <span>Aktiv rea hos {deal.storeName}</span>
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-orange-500 text-zinc-950">
-                          -{Math.round(deal.savingsPercent)}%
-                        </span>
-                        {deal.isHistoricalLow && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                            <Trophy className="w-3 h-3" />
-                            <span>Lägsta någonsin</span>
+          {/* Tvåkolumns Editorial Body — båda kolumnerna scrollar naturligt ihop */}
+          <div className="px-4 sm:px-7 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* VÄNSTER HUVUDKOLUMN (8 kolumner på desktop) */}
+            <div className="lg:col-span-8 space-y-6 order-2 lg:order-1 min-w-0">
+              {/* Nedräkning för kommande spel */}
+              <ReleaseCountdownBanner
+                releaseDate={liveReleaseDate}
+                releaseYear={displayReleaseYear}
+                isInWishlist={isWishlist}
+              />
+
+              {/* Aktiv rea & butiker (framträdande när man överväger köp / på önskelista) */}
+              {(isPreview || isWishlist) && ((deal && deal.isOnSale) || storeLinks.length > 0) && (
+                <div className="space-y-3">
+                  {deal && deal.isOnSale && (
+                    <div className="p-4 sm:p-5 bg-gradient-to-r from-orange-950/40 via-[#161519] to-[#14161d] border border-orange-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-orange-400">
+                            <Flame className="w-4 h-4 fill-current text-orange-500" />
+                            <span>Aktiv rea hos {deal.storeName}</span>
                           </span>
-                        )}
-                      </div>
-                      <div className="flex items-baseline gap-2.5">
-                        <span className="text-2xl font-black text-white">
-                          ${deal.salePrice.toFixed(2)}
-                        </span>
-                        <span className="text-xs text-zinc-500 line-through">
-                          ${deal.normalPrice.toFixed(2)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {deal.dealURL && (
-                      <a
-                        href={deal.dealURL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-orange-500 hover:bg-orange-400 text-zinc-950 rounded-xl text-xs font-bold transition shrink-0"
-                      >
-                        <span>Visa erbjudande</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    )}
-                  </div>
-                )}
-
-                {storeLinks.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-zinc-500 mr-1">Kolla pris:</span>
-                    {storeLinks.map((link) => (
-                      <a
-                        key={link.id}
-                        href={link.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${link.badgeColor}`}
-                      >
-                        <span>{link.name}</span>
-                        <ExternalLink className="w-3 h-3 opacity-70" />
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Genomspelat-banner (ren, utan duplicerade formulär) */}
-            {isOwned && status === 'completed' && (
-              <div className="rounded-2xl p-4 sm:p-5 border border-emerald-500/30 bg-gradient-to-br from-emerald-950/30 via-[#14161d] to-[#14161d] space-y-3">
-                <div className="flex items-center gap-3.5">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center shrink-0">
-                    <Trophy className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-white">
-                      {completedDate && (completedYear || effectiveGame.completed_year)
-                        ? `Genomspelat ${new Date(completedDate).toLocaleDateString('sv-SE', {
-                            day: 'numeric',
-                            month: 'long',
-                            year: 'numeric',
-                          })}`
-                        : completedYear || effectiveGame.completed_year
-                        ? `Genomspelat ${completedYear || effectiveGame.completed_year}`
-                        : 'Genomspelat · Spelminne'}
-                    </div>
-                    <div className="text-xs text-zinc-400 mt-0.5">
-                      {[
-                        platforms[0] ? `Spelade på ${platforms[0]}` : null,
-                        todos.length > 0
-                          ? `${todos.filter((t) => t.isDone).length}/${todos.length} uppdrag klara`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || 'Justeras i sidopanelen till höger'}
-                    </div>
-                  </div>
-                </div>
-
-                {notes && (
-                  <p className="text-xs sm:text-sm text-zinc-300 italic border-t border-white/[0.06] pt-3">
-                    “{notes}”
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Ditt Spelframsteg (Milstolpe-stepper + Lägesanteckning) */}
-            {isOwned && (
-              <section className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-5">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-wider inline-flex items-center gap-2">
-                    <Timer className="w-3.5 h-3.5 text-brand-red" />
-                    <span>Ditt spelframsteg</span>
-                  </h3>
-                  {noteUpdatedAt && (
-                    <span className="text-xs text-zinc-500">
-                      Uppdaterad {formatRelativeTime(noteUpdatedAt)}
-                    </span>
-                  )}
-                </div>
-
-                {/* Milstolpe-stepper */}
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-zinc-400">Var är du i spelet?</div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {STORY_MILESTONES.map((m, idx) => {
-                      const isSelected = storyProgress === m.id;
-                      const isPast = activeMilestoneIndex !== -1 && idx < activeMilestoneIndex;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => handleMilestoneClick(m.id)}
-                          className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition cursor-pointer border text-center ${
-                            isSelected
-                              ? m.id === 'completed'
-                                ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-950/60'
-                                : 'bg-brand-red text-white border-brand-red shadow-md shadow-brand-red/25'
-                              : isPast
-                              ? 'bg-white/[0.08] text-zinc-200 border-white/15 hover:bg-white/[0.12]'
-                              : 'bg-[#0d0e12] text-zinc-400 border-white/[0.07] hover:bg-white/[0.05] hover:text-zinc-200'
-                          }`}
-                        >
-                          <span className="hidden sm:inline">{m.label}</span>
-                          <span className="sm:hidden">{m.shortLabel}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Lägesanteckning */}
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-zinc-400">Lägesanteckning</div>
-
-                  {isEditingProgressNote ? (
-                    <div className="space-y-2">
-                      <textarea
-                        value={progressNoteDraft}
-                        onChange={(e) => setProgressNoteDraft(e.target.value.slice(0, 140))}
-                        placeholder="T.ex. På väg till Skellige, nivå 24..."
-                        rows={3}
-                        className="w-full bg-[#0d0e12] border border-white/15 rounded-xl p-3 text-xs sm:text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-brand-red"
-                        autoFocus
-                      />
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-zinc-500">
-                          {progressNoteDraft.length}/140
-                        </span>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setIsEditingProgressNote(false)}
-                            className="px-3 py-1.5 bg-white/5 hover:bg-white/10 text-zinc-300 rounded-lg text-xs font-medium transition cursor-pointer"
-                          >
-                            Avbryt
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleSaveProgressNote}
-                            className="px-3.5 py-1.5 bg-brand-red hover:bg-brand-redPressed text-white text-xs font-bold rounded-lg transition cursor-pointer"
-                          >
-                            Spara
-                          </button>
+                          <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-orange-500 text-zinc-950">
+                            -{Math.round(deal.savingsPercent)}%
+                          </span>
+                          {deal.isHistoricalLow && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              <Trophy className="w-3 h-3" />
+                              <span>Lägsta någonsin</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-baseline gap-2.5">
+                          <span className="text-2xl font-black text-white">
+                            ${deal.salePrice.toFixed(2)}
+                          </span>
+                          <span className="text-xs text-zinc-500 line-through">
+                            ${deal.normalPrice.toFixed(2)}
+                          </span>
                         </div>
                       </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProgressNoteDraft(progressNote);
-                        setIsEditingProgressNote(true);
-                      }}
-                      className="w-full p-3.5 bg-[#0d0e12] hover:bg-white/[0.03] border border-white/[0.07] hover:border-white/15 rounded-xl text-left transition flex items-start gap-2.5 cursor-pointer group"
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-brand-red shrink-0 mt-0.5" />
-                      {progressNote ? (
-                        <span className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
-                          {progressNote}
-                        </span>
-                      ) : (
-                        <span className="text-xs text-zinc-500 group-hover:text-zinc-400">
-                          Lägg till en lägesanteckning (t.ex. kapitel, quest, mål)...
-                        </span>
+
+                      {deal.dealURL && (
+                        <a
+                          href={deal.dealURL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-orange-500 hover:bg-orange-400 text-zinc-950 rounded-xl text-xs font-bold transition shrink-0"
+                        >
+                          <span>Visa erbjudande</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
                       )}
-                    </button>
+                    </div>
+                  )}
+
+                  {storeLinks.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-zinc-500 mr-1">Kolla pris:</span>
+                      {storeLinks.map((link) => (
+                        <a
+                          key={link.id}
+                          href={link.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${link.badgeColor}`}
+                        >
+                          <span>{link.name}</span>
+                          <ExternalLink className="w-3 h-3 opacity-70" />
+                        </a>
+                      ))}
+                    </div>
                   )}
                 </div>
-              </section>
-            )}
+              )}
 
-            {/* Kapitel & Uppdrag */}
-            {isOwned && (
-              <GameWalkthroughSection
-                game={{ ...effectiveGame, todos }}
-                onUpdateTodos={(updatedTodos) => {
-                  setTodos(updatedTodos);
+              {/* Genomspelat-banner (ren, utan duplicerade formulär) */}
+              {isOwned && status === 'completed' && (
+                <div className="rounded-2xl p-4 sm:p-5 border border-emerald-500/30 bg-gradient-to-br from-emerald-950/30 via-[#14161d] to-[#14161d] space-y-3">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center shrink-0">
+                      <Trophy className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-white">
+                        {completedDate && (completedYear || effectiveGame.completed_year)
+                          ? `Genomspelat ${new Date(completedDate).toLocaleDateString('sv-SE', {
+                              day: 'numeric',
+                              month: 'long',
+                              year: 'numeric',
+                            })}`
+                          : completedYear || effectiveGame.completed_year
+                          ? `Genomspelat ${completedYear || effectiveGame.completed_year}`
+                          : 'Genomspelat · Spelminne'}
+                      </div>
+                      <div className="text-xs text-zinc-400 mt-0.5">
+                        {[
+                          platforms[0] ? `Spelade på ${platforms[0]}` : null,
+                          todos.length > 0
+                            ? `${todos.filter((t) => t.isDone).length}/${todos.length} uppdrag klara`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || 'Justeras i sidopanelen till höger'}
+                      </div>
+                    </div>
+                  </div>
 
-                  const updates: Partial<Game> = { todos: updatedTodos };
-                  if (updatedTodos.length === 0) {
-                    setProgressNote('');
-                    updates.progress_note = null;
-                  } else if (status === 'playing') {
-                    const doneNum = updatedTodos.filter((t) => t.isDone).length;
-                    const ratio = doneNum / updatedTodos.length;
-                    let nextProg: GameStoryProgress = 'justStarted';
-                    if (doneNum === updatedTodos.length) {
-                      nextProg = 'completed';
-                    } else if (ratio >= 0.75) {
-                      nextProg = 'nearEnd';
-                    } else if (ratio >= 0.25) {
-                      nextProg = 'midway';
+                  {notes && (
+                    <p className="text-xs sm:text-sm text-zinc-300 italic border-t border-white/[0.06] pt-3">
+                      “{notes}”
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Ditt Spelframsteg (Milstolpe-stepper + Lägesanteckning) */}
+              {isOwned && (
+                <section className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-wider inline-flex items-center gap-2">
+                      <Timer className="w-3.5 h-3.5 text-brand-red" />
+                      <span>Ditt spelframsteg</span>
+                    </h3>
+                    {noteUpdatedAt && (
+                      <span className="text-xs text-zinc-500">
+                        Uppdaterad {formatRelativeTime(noteUpdatedAt)}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Milstolpe-stepper */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-zinc-400">Var är du i spelet?</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {STORY_MILESTONES.map((m, idx) => {
+                        const isSelected = storyProgress === m.id;
+                        const isPast = activeMilestoneIndex !== -1 && idx < activeMilestoneIndex;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => handleMilestoneClick(m.id)}
+                            className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition cursor-pointer border text-center ${
+                              isSelected
+                                ? m.id === 'completed'
+                                  ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-950/60'
+                                  : 'bg-brand-red text-white border-brand-red shadow-md shadow-brand-red/25'
+                                : isPast
+                                ? 'bg-white/[0.08] text-zinc-200 border-white/15 hover:bg-white/[0.12]'
+                                : 'bg-[#0d0e12] text-zinc-400 border-white/[0.07] hover:bg-white/[0.05] hover:text-zinc-200'
+                            }`}
+                          >
+                            <span className="hidden sm:inline">{m.label}</span>
+                            <span className="sm:hidden">{m.shortLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Lägesanteckning */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-zinc-400">Lägesanteckning</div>
+
+                    {isEditingProgressNote ? (
+                      <div className="space-y-2">
+                        <textarea
+                          value={progressNoteDraft}
+                          onChange={(e) => setProgressNoteDraft(e.target.value.slice(0, 140))}
+                          placeholder="T.ex. På väg till Skellige, nivå 24..."
+                          rows={3}
+                          className="w-full bg-[#0d0e12] border border-white/15 rounded-xl p-3 text-xs sm:text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-brand-red"
+                          autoFocus
+                        />
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs text-zinc-500">
+                            {progressNoteDraft.length}/140
+                          </span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setIsEditingProgressNote(false)}
+                              className="px-3 py-1.5 bg-white/5 hover:bg-white/10 text-zinc-300 rounded-lg text-xs font-medium transition cursor-pointer"
+                            >
+                              Avbryt
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveProgressNote}
+                              className="px-3.5 py-1.5 bg-brand-red hover:bg-brand-redPressed text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                            >
+                              Spara
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProgressNoteDraft(progressNote);
+                          setIsEditingProgressNote(true);
+                        }}
+                        className="w-full p-3.5 bg-[#0d0e12] hover:bg-white/[0.03] border border-white/[0.07] hover:border-white/15 rounded-xl text-left transition flex items-start gap-2.5 cursor-pointer group"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-brand-red shrink-0 mt-0.5" />
+                        {progressNote ? (
+                          <span className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                            {progressNote}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-zinc-500 group-hover:text-zinc-400">
+                            Lägg till en lägesanteckning (t.ex. kapitel, quest, mål)...
+                          </span>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {/* Kapitel & Uppdrag */}
+              {isOwned && (
+                <GameWalkthroughSection
+                  game={{ ...effectiveGame, todos }}
+                  onUpdateTodos={(updatedTodos) => {
+                    setTodos(updatedTodos);
+
+                    const updates: Partial<Game> = { todos: updatedTodos };
+                    if (updatedTodos.length === 0) {
+                      setProgressNote('');
+                      updates.progress_note = null;
+                    } else if (status === 'playing') {
+                      const doneNum = updatedTodos.filter((t) => t.isDone).length;
+                      const ratio = doneNum / updatedTodos.length;
+                      let nextProg: GameStoryProgress = 'justStarted';
+                      if (doneNum === updatedTodos.length) {
+                        nextProg = 'completed';
+                      } else if (ratio >= 0.75) {
+                        nextProg = 'nearEnd';
+                      } else if (ratio >= 0.25) {
+                        nextProg = 'midway';
+                      }
+                      setStoryProgress(nextProg);
+                      updates.story_progress = nextProg;
+
+                      const nextTask = updatedTodos.find((t) => !t.isDone);
+                      const nextNote = nextTask ? nextTask.title : 'Alla uppdrag klara';
+                      const nowIso = new Date().toISOString();
+                      setProgressNote(nextNote);
+                      setNoteUpdatedAt(nowIso);
+                      updates.progress_note = nextNote;
+                      updates.note_updated_at = nowIso;
                     }
-                    setStoryProgress(nextProg);
-                    updates.story_progress = nextProg;
 
-                    const nextTask = updatedTodos.find((t) => !t.isDone);
-                    const nextNote = nextTask ? nextTask.title : 'Alla uppdrag klara';
-                    const nowIso = new Date().toISOString();
-                    setProgressNote(nextNote);
-                    setNoteUpdatedAt(nowIso);
-                    updates.progress_note = nextNote;
-                    updates.note_updated_at = nowIso;
-                  }
-
-                  saveGameUpdates(updates);
-                }}
-                onUpdateStoryProgress={(progress) => {
-                  setStoryProgress(progress);
-                  saveGameUpdates({ story_progress: progress });
-                }}
-              />
-            )}
-
-            {/* Egna anteckningar */}
-            {isOwned && (
-              <section className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-wider inline-flex items-center gap-2">
-                    <BookOpen className="w-3.5 h-3.5 text-brand-red" />
-                    <span>Egna anteckningar</span>
-                  </h3>
-                  {notesSaved && (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Sparad</span>
-                    </span>
-                  )}
-                </div>
-
-                <textarea
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  onBlur={handleSaveNotes}
-                  placeholder="Skriv dina tankar om spelet, builds, minnen..."
-                  rows={3}
-                  className="w-full bg-[#0d0e12] border border-white/[0.08] focus:border-brand-red rounded-xl p-3.5 text-xs sm:text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none transition resize-y"
+                    saveGameUpdates(updates);
+                  }}
+                  onUpdateStoryProgress={(progress) => {
+                    setStoryProgress(progress);
+                    saveGameUpdates({ story_progress: progress });
+                  }}
                 />
-              </section>
-            )}
+              )}
 
-            {/* Om spelet, Media, Trailers, Steam-recensioner, Guider & Liknande spel */}
-            <GameMediaAndInfo
-              game={effectiveGame}
-              remoteDetails={remoteDetails}
-              steamData={steamData}
-              isLoadingDetails={isLoadingDetails}
-              libraryGames={libraryGames}
-              onOpenLightbox={(images, startIndex) =>
-                setLightboxState({ images, index: startIndex })
-              }
-              onSelectSimilarGame={handleSelectSimilarGame}
-            />
-          </div>
+              {/* Egna anteckningar */}
+              {isOwned && (
+                <section className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-wider inline-flex items-center gap-2">
+                      <BookOpen className="w-3.5 h-3.5 text-brand-red" />
+                      <span>Egna anteckningar</span>
+                    </h3>
+                    {notesSaved && (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Sparad</span>
+                      </span>
+                    )}
+                  </div>
 
-          {/* HÖGER STICKY KONTROLLPANEL (4 kolumner på desktop, överst på mobil) */}
-          <div className="lg:col-span-4 lg:sticky lg:top-6 order-1 lg:order-2">
-            <GameControlSidebar
-              game={effectiveGame}
-              remoteDetails={remoteDetails}
-              liveReleaseDate={liveReleaseDate}
-              isPreview={isPreview}
-              isWishlist={isWishlist}
-              isOwned={isOwned}
-              isMultiplayer={isMultiplayer}
-              status={status}
-              rating={rating}
-              platforms={platforms}
-              completedYear={completedYear}
-              completedDate={completedDate}
-              gameBelongsToCollections={gameBelongsToCollections}
-              deal={deal}
-              storeLinks={storeLinks}
-              mainHours={mainHours}
-              extraHours={extraHours}
-              compHours={compHours}
-              hasHLTB={hasHLTB}
-              onStatusChange={handleStatusChange}
-              onRatingChange={(val) => {
-                setRating(val);
-                saveGameUpdates({ rating: val });
-              }}
-              onCompletedYearChange={handleCompletedYearChange}
-              onCompletedDateChange={handleCompletedDateChange}
-              onOpenMovePicker={() => setShowMovePicker(true)}
-              onQuickCompleted={() => handleMoveToLibraryChoice('completed')}
-              onAddToWishlist={handleAddToWishlist}
-              onDeleteWishlist={() => setShowDeleteConfirm(true)}
-              onOpenPlatformModal={() => setShowPlatformModal(true)}
-              onOpenCollectionPicker={() => setShowCollectionPicker(true)}
-              onOpenCompany={onOpenCompany}
-            />
+                  <textarea
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    onBlur={handleSaveNotes}
+                    placeholder="Skriv dina tankar om spelet, builds, minnen..."
+                    rows={3}
+                    className="w-full bg-[#0d0e12] border border-white/[0.08] focus:border-brand-red rounded-xl p-3.5 text-xs sm:text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none transition resize-y"
+                  />
+                </section>
+              )}
+
+              {/* Om spelet, Media, Trailers, Steam-recensioner & Liknande spel */}
+              <GameMediaAndInfo
+                key={effectiveGame.id}
+                game={effectiveGame}
+                remoteDetails={remoteDetails}
+                steamData={steamData}
+                isLoadingDetails={isLoadingDetails}
+                libraryGames={libraryGames}
+                onOpenLightbox={(images, startIndex) =>
+                  setLightboxState({ images, index: startIndex })
+                }
+                onSelectSimilarGame={handleSelectSimilarGame}
+              />
+            </div>
+
+            {/* HÖGER KONTROLL- & FAKTASPALT (4 kolumner på desktop, överst på mobil) */}
+            <div className="lg:col-span-4 order-1 lg:order-2 min-w-0">
+              <GameControlSidebar
+                game={effectiveGame}
+                remoteDetails={remoteDetails}
+                liveReleaseDate={liveReleaseDate}
+                displayGenres={displayGenres}
+                displayPlatforms={displayPlatforms}
+                displayReleaseYear={displayReleaseYear}
+                isPreview={isPreview}
+                isWishlist={isWishlist}
+                isOwned={isOwned}
+                isMultiplayer={isMultiplayer}
+                status={status}
+                rating={rating}
+                platforms={platforms}
+                completedYear={completedYear}
+                completedDate={completedDate}
+                gameBelongsToCollections={gameBelongsToCollections}
+                deal={deal}
+                storeLinks={storeLinks}
+                mainHours={mainHours}
+                extraHours={extraHours}
+                compHours={compHours}
+                hasHLTB={hasHLTB}
+                onStatusChange={handleStatusChange}
+                onRatingChange={(val) => {
+                  setRating(val);
+                  saveGameUpdates({ rating: val });
+                }}
+                onCompletedYearChange={handleCompletedYearChange}
+                onCompletedDateChange={handleCompletedDateChange}
+                onOpenMovePicker={() => setShowMovePicker(true)}
+                onQuickCompleted={() => handleMoveToLibraryChoice('completed')}
+                onAddToWishlist={handleAddToWishlist}
+                onDeleteWishlist={() => setShowDeleteConfirm(true)}
+                onOpenPlatformModal={() => setShowPlatformModal(true)}
+                onOpenCollectionPicker={() => setShowCollectionPicker(true)}
+                onOpenCompany={onOpenCompany}
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -1262,7 +1359,7 @@ function GameDetailModalContent({
       )}
 
       <GameShareModal
-        game={effectiveGame}
+        game={{ ...effectiveGame, cover_url: displayCoverUrl || effectiveGame.cover_url }}
         isOpen={isShareModalOpen}
         onClose={() => setIsShareModalOpen(false)}
       />

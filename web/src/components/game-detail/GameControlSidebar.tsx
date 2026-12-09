@@ -17,6 +17,9 @@ import {
   ChevronDown,
   Building2,
   Layers,
+  BookOpen,
+  Map as MapIcon,
+  MessageSquare,
 } from 'lucide-react';
 import { RemoteDetails } from './types';
 
@@ -24,6 +27,9 @@ interface GameControlSidebarProps {
   game: Game;
   remoteDetails: RemoteDetails | null;
   liveReleaseDate: number | null;
+  displayGenres: string[];
+  displayPlatforms: string[];
+  displayReleaseYear?: number | null;
   isPreview: boolean;
   isWishlist: boolean;
   isOwned: boolean;
@@ -57,6 +63,9 @@ export function GameControlSidebar({
   game,
   remoteDetails,
   liveReleaseDate,
+  displayGenres,
+  displayPlatforms,
+  displayReleaseYear,
   isPreview,
   isWishlist,
   isOwned,
@@ -94,6 +103,41 @@ export function GameControlSidebar({
     { id: 'paused', label: 'Pausat', dotClass: 'bg-amber-400' },
     { id: 'completed', label: isMultiplayer ? 'Arkiverad' : 'Genomspelat', dotClass: 'bg-sky-400' },
     { id: 'abandoned', label: 'Avslutat', dotClass: 'bg-rose-400' },
+  ];
+
+  const guideItems = [
+    {
+      title: 'IGN Walkthrough',
+      subtitle: 'Kapitel & guide',
+      href: `https://www.google.com/search?q=${encodeURIComponent(game.title + ' walkthrough ign')}`,
+      icon: BookOpen,
+      iconColor: 'text-brand-red bg-red-500/10 border-red-500/20',
+      hoverColor: 'group-hover:text-brand-red',
+    },
+    {
+      title: 'PowerPyx Trophy Guide',
+      subtitle: 'Troféer & 100%-tips',
+      href: `https://www.google.com/search?q=${encodeURIComponent(game.title + ' trophy guide powerpyx')}`,
+      icon: Trophy,
+      iconColor: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+      hoverColor: 'group-hover:text-amber-400',
+    },
+    {
+      title: 'Interaktiv Karta',
+      subtitle: 'Samlarobjekt & bossar',
+      href: `https://www.google.com/search?q=${encodeURIComponent(game.title + ' interactive map')}`,
+      icon: MapIcon,
+      iconColor: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+      hoverColor: 'group-hover:text-emerald-400',
+    },
+    {
+      title: 'Reddit Community',
+      subtitle: 'Diskussioner & builds',
+      href: `https://www.reddit.com/r/${encodeURIComponent(game.title.replace(/[^a-zA-Z0-9]/g, ''))}`,
+      icon: MessageSquare,
+      iconColor: 'text-orange-400 bg-orange-500/10 border-orange-500/20',
+      hoverColor: 'group-hover:text-orange-400',
+    },
   ];
 
   const activePreviewRating = hoveredRating ?? rating ?? 0;
@@ -425,7 +469,7 @@ export function GameControlSidebar({
       {/* Pris & Butiker (kompakt i sidopanelen när spelet redan ägs) */}
       {isOwned && ((deal && deal.isOnSale) || storeLinks.length > 0) && (
         <div className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3">
-          <div className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
+          <div className="text-xs font-bold text-zinc-400 uppercase tracking-wider">
             Pris & butiker
           </div>
 
@@ -479,9 +523,9 @@ export function GameControlSidebar({
         </div>
       )}
 
-      {/* Snabbfakta */}
+      {/* Spelfakta */}
       <div className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3">
-        <div className="flex items-center gap-2 text-xs font-bold text-zinc-300 uppercase tracking-wider">
+        <div className="flex items-center gap-2 text-xs font-bold text-zinc-400 uppercase tracking-wider">
           <Building2 className="w-3.5 h-3.5 text-brand-red" />
           <span>Spelfakta</span>
         </div>
@@ -497,7 +541,7 @@ export function GameControlSidebar({
                     month: 'short',
                     year: 'numeric',
                   })
-                : game.release_year || 'Okänt'}
+                : displayReleaseYear || 'Okänt'}
             </dd>
           </div>
 
@@ -559,21 +603,61 @@ export function GameControlSidebar({
           )}
 
           {/* Genrer */}
-          {game.genres && game.genres.length > 0 && (
+          {displayGenres.length > 0 && (
             <div className="py-2 flex items-start justify-between gap-3">
               <dt className="text-zinc-500 shrink-0">Genre</dt>
-              <dd className="font-medium text-zinc-200 text-right">{game.genres.join(', ')}</dd>
+              <dd className="font-medium text-zinc-200 text-right">{displayGenres.join(', ')}</dd>
             </div>
           )}
 
-          {/* Plattformar (IGDB/Sparade) */}
-          {game.platforms && game.platforms.length > 0 && (
+          {/* Plattformar */}
+          {displayPlatforms.length > 0 && (
             <div className="py-2 flex items-start justify-between gap-3">
               <dt className="text-zinc-500 shrink-0">Plattformar</dt>
-              <dd className="font-medium text-zinc-200 text-right">{game.platforms.join(', ')}</dd>
+              <dd className="font-medium text-zinc-200 text-right">
+                {displayPlatforms.join(', ')}
+              </dd>
             </div>
           )}
         </dl>
+      </div>
+
+      {/* Guider & Resurser (kompakt i sidopanelen för bra 2-kolumnsbalans) */}
+      <div className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="text-xs font-bold text-zinc-400 uppercase tracking-wider">
+          Guider & resurser
+        </div>
+        <div className="space-y-1.5">
+          {guideItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <a
+                key={item.title}
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between gap-2.5 px-3 py-2 bg-[#0d0e12] hover:bg-white/[0.04] border border-white/[0.07] hover:border-white/15 rounded-xl transition group cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${item.iconColor}`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div
+                      className={`text-xs font-semibold text-zinc-100 truncate transition ${item.hoverColor}`}
+                    >
+                      {item.title}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 truncate">{item.subtitle}</div>
+                  </div>
+                </div>
+                <ExternalLink className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-300 shrink-0 transition" />
+              </a>
+            );
+          })}
+        </div>
       </div>
     </aside>
   );

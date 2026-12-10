@@ -40,14 +40,14 @@ private func migrateLegacy(_ legacy: [LegacyGame]) -> [Game] {
 
 @MainActor
 final class LibraryStore: ObservableObject {
-    @Published var games: [Game] = [] {
+    @Published private(set) var games: [Game] = [] {
         didSet {
             guard isLoaded else { return }
             try? saveGames()
         }
     }
 
-    @Published var collections: [GameCollection] = [] {
+    @Published private(set) var collections: [GameCollection] = [] {
         didSet {
             guard isLoaded else { return }
             try? saveCollections()
@@ -59,6 +59,12 @@ final class LibraryStore: ObservableObject {
     private let collectionsFileName = "collections.json"
     private var checkedGameIDsForDates = Set<UUID>()
     private var isEnrichingDates = false
+    private var isSyncingRemote = false
+    private var needsAnotherSync = false
+    private var gamesMutationEpoch = 0
+    private var collectionsMutationEpoch = 0
+    private var gameSyncVersions: [UUID: Int] = [:]
+    private var collectionSyncVersions: [UUID: Int] = [:]
 
     // MARK: - Offline Synkkö & Konflikthantering
     private var pendingSyncGameIDs: Set<UUID> = {
@@ -81,12 +87,56 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    private var pendingSyncCollectionIDs: Set<UUID> = {
+        let array = UserDefaults.standard.stringArray(forKey: "pending_sync_collection_ids") ?? []
+        return Set(array.compactMap { UUID(uuidString: $0) })
+    }() {
+        didSet {
+            let array = pendingSyncCollectionIDs.map(\.uuidString)
+            UserDefaults.standard.set(array, forKey: "pending_sync_collection_ids")
+        }
+    }
+
+    private var pendingDeletedCollectionIDs: Set<UUID> = {
+        let array = UserDefaults.standard.stringArray(forKey: "pending_deleted_collection_ids") ?? []
+        return Set(array.compactMap { UUID(uuidString: $0) })
+    }() {
+        didSet {
+            let array = pendingDeletedCollectionIDs.map(\.uuidString)
+            UserDefaults.standard.set(array, forKey: "pending_deleted_collection_ids")
+        }
+    }
+
+    private func bumpGameMutation(id: UUID) -> Int {
+        gamesMutationEpoch += 1
+        let next = (gameSyncVersions[id] ?? 0) + 1
+        gameSyncVersions[id] = next
+        return next
+    }
+
+    private func bumpCollectionMutation(id: UUID) -> Int {
+        collectionsMutationEpoch += 1
+        let next = (collectionSyncVersions[id] ?? 0) + 1
+        collectionSyncVersions[id] = next
+        return next
+    }
+
     private func markForSync(gameID: UUID) {
         pendingSyncGameIDs.insert(gameID)
     }
 
-    private func didSyncSuccessfully(gameID: UUID) {
+    private func didSyncSuccessfully(gameID: UUID, version: Int) {
+        guard (gameSyncVersions[gameID] ?? 0) == version else { return }
         pendingSyncGameIDs.remove(gameID)
+    }
+
+    private func markCollectionForSync(collectionID: UUID) {
+        pendingSyncCollectionIDs.insert(collectionID)
+    }
+
+    private func didSyncCollectionSuccessfully(collectionID: UUID, version: Int) {
+        guard (collectionSyncVersions[collectionID] ?? 0) == version else { return }
+        pendingSyncCollectionIDs.remove(collectionID)
     }
 
     func isPendingSync(gameID: UUID) -> Bool {
@@ -161,24 +211,144 @@ final class LibraryStore: ObservableObject {
     }
 
     // MARK: - Remote Synchronization
-    func syncWithRemote() async {
-        guard SupabaseConfig.isSyncEnabled else { return }
-
-        let initialMigrationKey = "has_migrated_legacy_local_games_to_supabase"
-        let isFirstSync = !UserDefaults.standard.bool(forKey: initialMigrationKey)
-
-        // Engångsmigrering av befintliga lokala spel vid allra första anslutningen
-        if isFirstSync && !self.games.isEmpty {
-            try? await SupabaseSyncService.shared.upsertGames(self.games)
-            for col in self.collections {
-                try? await SupabaseSyncService.shared.upsertCollection(col)
+    nonisolated static func mergeRemoteGames(
+        localGames: [Game],
+        remoteGames: [Game],
+        pendingSyncIDs: Set<UUID>,
+        pendingDeletedIDs: Set<UUID>,
+        isFirstSync: Bool
+    ) -> (merged: [Game], toPush: [Game]) {
+        if remoteGames.isEmpty {
+            if isFirstSync && !localGames.isEmpty {
+                let initial = localGames.filter { !pendingDeletedIDs.contains($0.id) }
+                return (initial, initial)
+            } else if !isFirstSync {
+                let localPendingOnly = localGames.filter {
+                    pendingSyncIDs.contains($0.id) && !pendingDeletedIDs.contains($0.id)
+                }
+                return (localPendingOnly, localPendingOnly)
             }
-            UserDefaults.standard.set(true, forKey: initialMigrationKey)
+            return ([], [])
         }
 
-        // 1. Bearbeta eventuella lokalt borttagna spel som ännu inte raderats i molnet
+        let filteredRemote = remoteGames.filter { !pendingDeletedIDs.contains($0.id) }
+        let localMap = Dictionary(localGames.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let remoteMap = Dictionary(filteredRemote.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        var mergedGames: [Game] = []
+        var gamesToPushToCloud: [Game] = []
+
+        for r in filteredRemote {
+            if let local = localMap[r.id] {
+                if pendingSyncIDs.contains(local.id) {
+                    // Lokalt spel ändrades offline och har ännu inte synkats till molnet -> behåll lokala ändringen,
+                    // men skriv aldrig över sparade todos i molnet om inte lokala todos uttryckligen rensats senare
+                    var resolvedLocal = local
+                    let localIsNewerNotes = (resolvedLocal.noteUpdatedAt ?? .distantPast) > (r.noteUpdatedAt ?? .distantPast)
+                    if resolvedLocal.todos.isEmpty && !r.todos.isEmpty && !localIsNewerNotes {
+                        resolvedLocal.todos = r.todos
+                        resolvedLocal.storyProgress = r.storyProgress ?? resolvedLocal.storyProgress
+                        resolvedLocal.progressNote = r.progressNote ?? resolvedLocal.progressNote
+                        resolvedLocal.noteUpdatedAt = r.noteUpdatedAt ?? resolvedLocal.noteUpdatedAt
+                    } else if !r.todos.isEmpty,
+                              let rUpdated = r.noteUpdatedAt,
+                              let lUpdated = resolvedLocal.noteUpdatedAt,
+                              rUpdated > lUpdated {
+                        resolvedLocal.todos = r.todos
+                        resolvedLocal.storyProgress = r.storyProgress ?? resolvedLocal.storyProgress
+                        resolvedLocal.progressNote = r.progressNote ?? resolvedLocal.progressNote
+                        resolvedLocal.noteUpdatedAt = rUpdated
+                    }
+                    mergedGames.append(resolvedLocal)
+                    gamesToPushToCloud.append(resolvedLocal)
+                } else {
+                    // Molnet är uppdaterat -> använd remote men bevara lokala datum om de saknas
+                    var merged = r
+                    if merged.firstReleaseDate == nil {
+                        merged.firstReleaseDate = local.firstReleaseDate
+                    }
+                    if merged.startedPlayingDate == nil {
+                        merged.startedPlayingDate = local.startedPlayingDate
+                    }
+                    if merged.pausedDate == nil {
+                        merged.pausedDate = local.pausedDate
+                    }
+                    mergedGames.append(merged)
+                }
+            } else {
+                mergedGames.append(r)
+            }
+        }
+
+        // Identifiera lokala spel som inte finns i molnet än.
+        // Endast spel som skapats/ändrats lokalt offline (och finns i pendingSyncIDs) eller vid allra första synken ska laddas upp.
+        // Om ett spel varken finns i molnet, i pendingDeletedIDs eller i pendingSyncIDs betyder det att det raderades i molnet!
+        let localOnlyGames = localGames.filter {
+            remoteMap[$0.id] == nil &&
+            !pendingDeletedIDs.contains($0.id) &&
+            (isFirstSync || pendingSyncIDs.contains($0.id))
+        }
+        if !localOnlyGames.isEmpty {
+            mergedGames.append(contentsOf: localOnlyGames)
+            gamesToPushToCloud.append(contentsOf: localOnlyGames)
+        }
+
+        return (mergedGames, gamesToPushToCloud)
+    }
+
+    nonisolated static func mergeRemoteCollections(
+        localCollections: [GameCollection],
+        remoteCollections: [GameCollection],
+        pendingSyncIDs: Set<UUID>,
+        pendingDeletedIDs: Set<UUID>,
+        isFirstSync: Bool
+    ) -> (merged: [GameCollection], toPush: [GameCollection]) {
+        if remoteCollections.isEmpty {
+            if isFirstSync && !localCollections.isEmpty {
+                let initial = localCollections.filter { !pendingDeletedIDs.contains($0.id) }
+                return (initial, initial)
+            } else if !isFirstSync {
+                let localPendingOnly = localCollections.filter {
+                    pendingSyncIDs.contains($0.id) && !pendingDeletedIDs.contains($0.id)
+                }
+                return (localPendingOnly, localPendingOnly)
+            }
+            return ([], [])
+        }
+
+        let filteredRemote = remoteCollections.filter { !pendingDeletedIDs.contains($0.id) }
+        let localMap = Dictionary(localCollections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let remoteMap = Dictionary(filteredRemote.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        var mergedCollections: [GameCollection] = []
+        var collectionsToPush: [GameCollection] = []
+
+        for r in filteredRemote {
+            if let local = localMap[r.id], pendingSyncIDs.contains(local.id) {
+                mergedCollections.append(local)
+                collectionsToPush.append(local)
+            } else {
+                mergedCollections.append(r)
+            }
+        }
+
+        let localOnlyCollections = localCollections.filter {
+            remoteMap[$0.id] == nil &&
+            !pendingDeletedIDs.contains($0.id) &&
+            (isFirstSync || pendingSyncIDs.contains($0.id))
+        }
+        if !localOnlyCollections.isEmpty {
+            mergedCollections.append(contentsOf: localOnlyCollections)
+            collectionsToPush.append(contentsOf: localOnlyCollections)
+        }
+
+        return (mergedCollections, collectionsToPush)
+    }
+
+    func flushPendingDeletes() async {
+        guard SupabaseConfig.isSyncEnabled else { return }
         if !pendingDeletedGameIDs.isEmpty {
-            for delID in pendingDeletedGameIDs {
+            for delID in Array(pendingDeletedGameIDs) {
                 do {
                     try await SupabaseSyncService.shared.deleteGame(id: delID)
                     pendingDeletedGameIDs.remove(delID)
@@ -187,117 +357,136 @@ final class LibraryStore: ObservableObject {
                 }
             }
         }
+        if !pendingDeletedCollectionIDs.isEmpty {
+            for delColID in Array(pendingDeletedCollectionIDs) {
+                do {
+                    try await SupabaseSyncService.shared.deleteCollection(id: delColID)
+                    pendingDeletedCollectionIDs.remove(delColID)
+                } catch {
+                    // Kvar i kön för nästa synk
+                }
+            }
+        }
+    }
+
+    func syncWithRemote() async {
+        guard SupabaseConfig.isSyncEnabled else { return }
+        guard !isSyncingRemote else {
+            needsAnotherSync = true
+            return
+        }
+        isSyncingRemote = true
+        needsAnotherSync = false
+        defer {
+            isSyncingRemote = false
+            if needsAnotherSync {
+                needsAnotherSync = false
+                Task { [weak self] in
+                    await self?.syncWithRemote()
+                }
+            }
+        }
+
+        let initialMigrationKey = "has_migrated_legacy_local_games_to_supabase"
+        let isFirstSync = !UserDefaults.standard.bool(forKey: initialMigrationKey)
+
+        // Engångsmigrering av befintliga lokala spel vid allra första anslutningen
+        if isFirstSync && (!self.games.isEmpty || !self.collections.isEmpty) {
+            let gamesToMigrate = self.games.filter { !pendingDeletedGameIDs.contains($0.id) }
+            let colsToMigrate = self.collections.filter { !pendingDeletedCollectionIDs.contains($0.id) }
+            do {
+                if !gamesToMigrate.isEmpty {
+                    try await SupabaseSyncService.shared.upsertGames(gamesToMigrate)
+                }
+                for col in colsToMigrate {
+                    try await SupabaseSyncService.shared.upsertCollection(col)
+                }
+                UserDefaults.standard.set(true, forKey: initialMigrationKey)
+            } catch {
+                // Ignorera nätverksfel
+            }
+        }
+
+        // 1. Bearbeta eventuella lokalt borttagna spel/samlingar som ännu inte raderats i molnet
+        await flushPendingDeletes()
 
         // 2. Synka spel från servern (speglar ändringar och bevarar lokala offline-ändringar)
         do {
+            let gamesEpochBeforeFetch = gamesMutationEpoch
             let remoteGames = try await SupabaseSyncService.shared.fetchRemoteGames()
-            if !remoteGames.isEmpty {
-                // Filtrera bort spel som användaren raderat lokalt
-                let filteredRemote = remoteGames.filter { !pendingDeletedGameIDs.contains($0.id) }
-
-                let localMap = Dictionary(uniqueKeysWithValues: self.games.map { ($0.id, $0) })
-                let remoteMap = Dictionary(uniqueKeysWithValues: filteredRemote.map { ($0.id, $0) })
-
-                var mergedGames: [Game] = []
-                var gamesToPushToCloud: [Game] = []
-
-                for r in filteredRemote {
-                    if let local = localMap[r.id] {
-                        if pendingSyncGameIDs.contains(local.id) {
-                            // Lokalt spel ändrades offline och har ännu inte synkats till molnet -> behåll lokala ändringen,
-                            // men skriv aldrig över sparade todos i molnet med en tom lokal lista (eller äldre progress)
-                            var resolvedLocal = local
-                            if resolvedLocal.todos.isEmpty && !r.todos.isEmpty {
-                                resolvedLocal.todos = r.todos
-                                resolvedLocal.storyProgress = r.storyProgress ?? resolvedLocal.storyProgress
-                                resolvedLocal.progressNote = r.progressNote ?? resolvedLocal.progressNote
-                                resolvedLocal.noteUpdatedAt = r.noteUpdatedAt ?? resolvedLocal.noteUpdatedAt
-                            } else if !r.todos.isEmpty,
-                                      let rUpdated = r.noteUpdatedAt,
-                                      let lUpdated = resolvedLocal.noteUpdatedAt,
-                                      rUpdated > lUpdated {
-                                resolvedLocal.todos = r.todos
-                                resolvedLocal.storyProgress = r.storyProgress ?? resolvedLocal.storyProgress
-                                resolvedLocal.progressNote = r.progressNote ?? resolvedLocal.progressNote
-                                resolvedLocal.noteUpdatedAt = rUpdated
-                            }
-                            mergedGames.append(resolvedLocal)
-                            gamesToPushToCloud.append(resolvedLocal)
-                        } else {
-                            // Molnet är uppdaterat -> använd remote men bevara lokala datum om de saknas
-                            var merged = r
-                            if merged.firstReleaseDate == nil {
-                                merged.firstReleaseDate = local.firstReleaseDate
-                            }
-                            if merged.startedPlayingDate == nil {
-                                merged.startedPlayingDate = local.startedPlayingDate
-                            }
-                            if merged.pausedDate == nil {
-                                merged.pausedDate = local.pausedDate
-                            }
-                            mergedGames.append(merged)
-                        }
-                    } else {
-                        mergedGames.append(r)
-                    }
-                }
-
-                // Identifiera lokala spel som inte finns i molnet än.
-                // Endast spel som skapats/ändrats lokalt offline (och finns i pendingSyncGameIDs) eller vid allra första synken ska laddas upp.
-                // Om ett spel varken finns i molnet, i pendingDeletedGameIDs eller i pendingSyncGameIDs betyder det att det raderades i molnet!
-                let localOnlyGames = self.games.filter {
-                    remoteMap[$0.id] == nil &&
-                    !pendingDeletedGameIDs.contains($0.id) &&
-                    (isFirstSync || pendingSyncGameIDs.contains($0.id))
-                }
-                if !localOnlyGames.isEmpty {
-                    mergedGames.append(contentsOf: localOnlyGames)
-                    gamesToPushToCloud.append(contentsOf: localOnlyGames)
-                }
-
-                self.games = mergedGames
+            if gamesMutationEpoch != gamesEpochBeforeFetch {
+                needsAnotherSync = true
+            } else {
+                let result = Self.mergeRemoteGames(
+                    localGames: self.games,
+                    remoteGames: remoteGames,
+                    pendingSyncIDs: pendingSyncGameIDs,
+                    pendingDeletedIDs: pendingDeletedGameIDs,
+                    isFirstSync: isFirstSync
+                )
+                self.games = result.merged
                 try? saveGames()
 
                 // Skicka upp alla lokala offline-ändringar till Supabase
-                if !gamesToPushToCloud.isEmpty {
+                if !result.toPush.isEmpty {
+                    let pushSnapshot = result.toPush.map { ($0, gameSyncVersions[$0.id] ?? 0) }
                     Task { [weak self] in
-                        for g in gamesToPushToCloud {
+                        for (g, version) in pushSnapshot {
+                            guard let self else { break }
+                            guard !self.pendingDeletedGameIDs.contains(g.id) else { continue }
                             do {
                                 try await SupabaseSyncService.shared.upsertGame(g)
-                                self?.didSyncSuccessfully(gameID: g.id)
+                                self.didSyncSuccessfully(gameID: g.id, version: version)
                             } catch {
                                 // Fortsätt behålla i pendingSyncGameIDs
                             }
                         }
                     }
                 }
-            } else if isFirstSync && !self.games.isEmpty {
-                // Om servern var tom vid ALLRA FÖRSTA anslutningen: ladda upp alla lokala spel till servern i batch
-                try? await SupabaseSyncService.shared.upsertGames(self.games)
-            } else if !isFirstSync && remoteGames.isEmpty {
-                // Servern är tom och det är inte första synken (alla spel har raderats i molnet).
-                // Behåll endast lokalt nyskapade spel som väntar på synk.
-                let localPendingOnly = self.games.filter { pendingSyncGameIDs.contains($0.id) && !pendingDeletedGameIDs.contains($0.id) }
-                self.games = localPendingOnly
-                try? saveGames()
+                UserDefaults.standard.set(true, forKey: initialMigrationKey)
             }
-            UserDefaults.standard.set(true, forKey: initialMigrationKey)
         } catch {
             // Ignorera offline / nätverksfel så lokal data fortsätter fungera
         }
 
-        // 2. Synka samlingar från servern
+        // 3. Synka samlingar från servern
         do {
+            let collectionsEpochBeforeFetch = collectionsMutationEpoch
             let remoteCollections = try await SupabaseSyncService.shared.fetchRemoteCollections()
-            if !remoteCollections.isEmpty {
-                self.collections = remoteCollections
+            if collectionsMutationEpoch != collectionsEpochBeforeFetch {
+                needsAnotherSync = true
+            } else {
+                let colResult = Self.mergeRemoteCollections(
+                    localCollections: self.collections,
+                    remoteCollections: remoteCollections,
+                    pendingSyncIDs: pendingSyncCollectionIDs,
+                    pendingDeletedIDs: pendingDeletedCollectionIDs,
+                    isFirstSync: isFirstSync
+                )
+                self.collections = colResult.merged
                 try? saveCollections()
+
+                if !colResult.toPush.isEmpty {
+                    let colPushSnapshot = colResult.toPush.map { ($0, collectionSyncVersions[$0.id] ?? 0) }
+                    Task { [weak self] in
+                        for (col, version) in colPushSnapshot {
+                            guard let self else { break }
+                            guard !self.pendingDeletedCollectionIDs.contains(col.id) else { continue }
+                            do {
+                                try await SupabaseSyncService.shared.upsertCollection(col)
+                                self.didSyncCollectionSuccessfully(collectionID: col.id, version: version)
+                            } catch {
+                                // Kvar i pendingSyncCollectionIDs
+                            }
+                        }
+                    }
+                }
             }
         } catch {
             // Ignorera nätverksfel
         }
 
-        // 3. Berika befintliga spel som saknar releasedatum i bakgrunden
+        // 4. Berika befintliga spel som saknar releasedatum i bakgrunden
         await enrichMissingReleaseDates()
     }
 
@@ -363,14 +552,35 @@ final class LibraryStore: ObservableObject {
 
             // Tillämpa alla uppdateringar i batch så listan inte hoppar
             if !updatedBatch.isEmpty {
+                var gamesToUpsert: [(Game, Int)] = []
                 for updated in updatedBatch {
+                    guard !pendingDeletedGameIDs.contains(updated.id) else { continue }
                     if let idx = self.games.firstIndex(where: { $0.id == updated.id }) {
-                        self.games[idx] = updated
+                        var current = self.games[idx]
+                        current.firstReleaseDate = updated.firstReleaseDate
+                        if current.igdbID == nil, let newIgdbId = updated.igdbID {
+                            current.igdbID = newIgdbId
+                        }
+                        if updated.releaseYear > 0 {
+                            current.releaseYear = updated.releaseYear
+                        }
+                        self.games[idx] = current
+                        let version = bumpGameMutation(id: current.id)
+                        markForSync(gameID: current.id)
+                        gamesToUpsert.append((current, version))
                     }
                 }
-                for updated in updatedBatch {
-                    Task {
-                        try? await SupabaseSyncService.shared.upsertGame(updated)
+                for (gameToUpsert, version) in gamesToUpsert {
+                    Task { [weak self] in
+                        guard let self else { return }
+                        guard !self.pendingDeletedGameIDs.contains(gameToUpsert.id),
+                              self.games.contains(where: { $0.id == gameToUpsert.id }) else { return }
+                        do {
+                            try await SupabaseSyncService.shared.upsertGame(gameToUpsert)
+                            self.didSyncSuccessfully(gameID: gameToUpsert.id, version: version)
+                        } catch {
+                            // Kvar i synkkön
+                        }
                     }
                 }
             }
@@ -385,12 +595,15 @@ final class LibraryStore: ObservableObject {
         } else if toAdd.status == .paused && toAdd.pausedDate == nil {
             toAdd.pausedDate = Date()
         }
+        pendingDeletedGameIDs.remove(toAdd.id)
+        games.removeAll(where: { $0.id == toAdd.id })
         games.insert(toAdd, at: 0)
+        let version = bumpGameMutation(id: toAdd.id)
         markForSync(gameID: toAdd.id)
         Task { [weak self] in
             do {
                 try await SupabaseSyncService.shared.upsertGame(toAdd)
-                self?.didSyncSuccessfully(gameID: toAdd.id)
+                self?.didSyncSuccessfully(gameID: toAdd.id, version: version)
             } catch {
                 // Kvar i synkkön
             }
@@ -402,13 +615,17 @@ final class LibraryStore: ObservableObject {
 
     func delete(_ game: Game) {
         let gameId = game.id
-        if let idx = games.firstIndex(of: game) {
-            games.remove(at: idx)
-            removeGameFromAllCollections(gameId)
-            ProfileStore.shared.removeTargetGoal(gameID: gameId)
-            try? saveGames()
-            try? saveCollections()
+        _ = bumpGameMutation(id: gameId)
+        var resolvedIgdbID = game.igdbID
+        if let idx = games.firstIndex(where: { $0.id == gameId }) {
+            let removed = games.remove(at: idx)
+            resolvedIgdbID = removed.igdbID ?? game.igdbID
         }
+        removeGameFromAllCollections(gameId)
+        ProfileStore.shared.removeTargetGoal(gameID: gameId)
+        ProfileStore.shared.removeFavoriteGame(id: gameId.uuidString, igdbID: resolvedIgdbID)
+        try? saveGames()
+        try? saveCollections()
         pendingSyncGameIDs.remove(gameId)
         pendingDeletedGameIDs.insert(gameId)
         Task { [weak self] in
@@ -422,11 +639,14 @@ final class LibraryStore: ObservableObject {
     }
 
     func delete(at offsets: IndexSet) {
-        let removedIDs = offsets.map { games[$0].id }
+        let removedGames = offsets.map { games[$0] }
         games.remove(atOffsets: offsets)
-        for id in removedIDs {
+        for game in removedGames {
+            let id = game.id
+            _ = bumpGameMutation(id: id)
             removeGameFromAllCollections(id)
             ProfileStore.shared.removeTargetGoal(gameID: id)
+            ProfileStore.shared.removeFavoriteGame(id: id.uuidString, igdbID: game.igdbID)
             pendingSyncGameIDs.remove(id)
             pendingDeletedGameIDs.insert(id)
             Task { [weak self] in
@@ -444,6 +664,7 @@ final class LibraryStore: ObservableObject {
 
     func update(_ game: Game) {
         var updated = game
+        guard !pendingDeletedGameIDs.contains(updated.id) else { return }
         let previous = games.first(where: { $0.id == updated.id })
 
         // Bevara "Spelar sedan" från tidigare sparad post om det redan sattes en gång
@@ -451,7 +672,14 @@ final class LibraryStore: ObservableObject {
             updated.startedPlayingDate = prevStart
         }
 
-        if updated.status == .playing {
+        if !updated.isOwned {
+            updated.isBacklog = false
+            updated.status = .notStarted
+            updated.storyProgress = nil
+            updated.completedYear = nil
+            updated.completedDate = nil
+            ProfileStore.shared.removeTargetGoal(gameID: updated.id)
+        } else if updated.status == .playing {
             updated.isBacklog = false
             if updated.lastPlayedDate == nil {
                 updated.lastPlayedDate = Date()
@@ -470,11 +698,12 @@ final class LibraryStore: ObservableObject {
         if let idx = games.firstIndex(where: { $0.id == updated.id }) {
             games[idx] = updated
             try? saveGames()
+            let version = bumpGameMutation(id: updated.id)
             markForSync(gameID: updated.id)
             Task { [weak self] in
                 do {
                     try await SupabaseSyncService.shared.upsertGame(updated)
-                    self?.didSyncSuccessfully(gameID: updated.id)
+                    self?.didSyncSuccessfully(gameID: updated.id, version: version)
                 } catch {
                     // Kvar i synkkön så det sparas i molnet vid nästa anslutning
                 }
@@ -492,32 +721,57 @@ final class LibraryStore: ObservableObject {
             description: description.trimmingCharacters(in: .whitespacesAndNewlines),
             gameIDs: initialGameIDs
         )
+        pendingDeletedCollectionIDs.remove(collection.id)
         collections.insert(collection, at: 0)
-        Task {
-            try? await SupabaseSyncService.shared.upsertCollection(collection)
+        let version = bumpCollectionMutation(id: collection.id)
+        markCollectionForSync(collectionID: collection.id)
+        Task { [weak self] in
+            do {
+                try await SupabaseSyncService.shared.upsertCollection(collection)
+                self?.didSyncCollectionSuccessfully(collectionID: collection.id, version: version)
+            } catch {
+                // Kvar i pendingSyncCollectionIDs
+            }
         }
         return collection
     }
 
     func updateCollection(_ collection: GameCollection) {
+        guard !pendingDeletedCollectionIDs.contains(collection.id) else { return }
         if let idx = collections.firstIndex(where: { $0.id == collection.id }) {
             collections[idx] = collection
-            Task {
-                try? await SupabaseSyncService.shared.upsertCollection(collection)
+            let version = bumpCollectionMutation(id: collection.id)
+            markCollectionForSync(collectionID: collection.id)
+            Task { [weak self] in
+                do {
+                    try await SupabaseSyncService.shared.upsertCollection(collection)
+                    self?.didSyncCollectionSuccessfully(collectionID: collection.id, version: version)
+                } catch {
+                    // Kvar i pendingSyncCollectionIDs
+                }
             }
         }
     }
 
     func deleteCollection(_ collection: GameCollection) {
         let id = collection.id
+        _ = bumpCollectionMutation(id: id)
         collections.removeAll(where: { $0.id == id })
         try? saveCollections()
-        Task {
-            try? await SupabaseSyncService.shared.deleteCollection(id: id)
+        pendingSyncCollectionIDs.remove(id)
+        pendingDeletedCollectionIDs.insert(id)
+        Task { [weak self] in
+            do {
+                try await SupabaseSyncService.shared.deleteCollection(id: id)
+                self?.pendingDeletedCollectionIDs.remove(id)
+            } catch {
+                // Kvar i pendingDeletedCollectionIDs
+            }
         }
     }
 
     func toggleGame(_ gameID: UUID, in collectionID: UUID) {
+        guard !pendingDeletedCollectionIDs.contains(collectionID) else { return }
         guard let idx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
         var col = collections[idx]
         if col.gameIDs.contains(gameID) {
@@ -526,28 +780,51 @@ final class LibraryStore: ObservableObject {
             col.gameIDs.append(gameID)
         }
         collections[idx] = col
-        Task {
-            try? await SupabaseSyncService.shared.upsertCollection(col)
+        let version = bumpCollectionMutation(id: col.id)
+        markCollectionForSync(collectionID: col.id)
+        Task { [weak self] in
+            do {
+                try await SupabaseSyncService.shared.upsertCollection(col)
+                self?.didSyncCollectionSuccessfully(collectionID: col.id, version: version)
+            } catch {
+                // Kvar i pendingSyncCollectionIDs
+            }
         }
     }
 
     func addGame(_ gameID: UUID, to collectionID: UUID) {
+        guard !pendingDeletedCollectionIDs.contains(collectionID) else { return }
         guard let idx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
         if !collections[idx].gameIDs.contains(gameID) {
             collections[idx].gameIDs.append(gameID)
             let updatedCol = collections[idx]
-            Task {
-                try? await SupabaseSyncService.shared.upsertCollection(updatedCol)
+            let version = bumpCollectionMutation(id: updatedCol.id)
+            markCollectionForSync(collectionID: updatedCol.id)
+            Task { [weak self] in
+                do {
+                    try await SupabaseSyncService.shared.upsertCollection(updatedCol)
+                    self?.didSyncCollectionSuccessfully(collectionID: updatedCol.id, version: version)
+                } catch {
+                    // Kvar i pendingSyncCollectionIDs
+                }
             }
         }
     }
 
     func removeGame(_ gameID: UUID, from collectionID: UUID) {
+        guard !pendingDeletedCollectionIDs.contains(collectionID) else { return }
         guard let idx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
         collections[idx].gameIDs.removeAll(where: { $0 == gameID })
         let updatedCol = collections[idx]
-        Task {
-            try? await SupabaseSyncService.shared.upsertCollection(updatedCol)
+        let version = bumpCollectionMutation(id: updatedCol.id)
+        markCollectionForSync(collectionID: updatedCol.id)
+        Task { [weak self] in
+            do {
+                try await SupabaseSyncService.shared.upsertCollection(updatedCol)
+                self?.didSyncCollectionSuccessfully(collectionID: updatedCol.id, version: version)
+            } catch {
+                // Kvar i pendingSyncCollectionIDs
+            }
         }
     }
 
@@ -562,18 +839,29 @@ final class LibraryStore: ObservableObject {
     }
 
     private func removeGameFromAllCollections(_ gameID: UUID) {
-        var updatedCollections: [GameCollection] = []
+        var updatedCollections: [(GameCollection, Int)] = []
         for idx in collections.indices {
             if collections[idx].gameIDs.contains(gameID) {
                 collections[idx].gameIDs.removeAll(where: { $0 == gameID })
-                updatedCollections.append(collections[idx])
+                let col = collections[idx]
+                guard !pendingDeletedCollectionIDs.contains(col.id) else { continue }
+                let version = bumpCollectionMutation(id: col.id)
+                markCollectionForSync(collectionID: col.id)
+                updatedCollections.append((col, version))
             }
         }
         if !updatedCollections.isEmpty {
             try? saveCollections()
-            Task {
-                for col in updatedCollections {
-                    try? await SupabaseSyncService.shared.upsertCollection(col)
+            Task { [weak self] in
+                for (col, version) in updatedCollections {
+                    guard let self else { break }
+                    guard !self.pendingDeletedCollectionIDs.contains(col.id) else { continue }
+                    do {
+                        try await SupabaseSyncService.shared.upsertCollection(col)
+                        self.didSyncCollectionSuccessfully(collectionID: col.id, version: version)
+                    } catch {
+                        // Kvar i pendingSyncCollectionIDs
+                    }
                 }
             }
         }
@@ -668,6 +956,14 @@ final class LibraryStore: ObservableObject {
         try? saveCollections()
 
         checkedGameIDsForDates.removeAll()
+        gamesMutationEpoch += 1
+        collectionsMutationEpoch += 1
+        gameSyncVersions.removeAll()
+        collectionSyncVersions.removeAll()
+        pendingSyncGameIDs.removeAll()
+        pendingDeletedGameIDs.removeAll()
+        pendingSyncCollectionIDs.removeAll()
+        pendingDeletedCollectionIDs.removeAll()
 
         let remoteGames = try await SupabaseSyncService.shared.fetchRemoteGames(forUserId: userId)
         let remoteCollections = (try? await SupabaseSyncService.shared.fetchRemoteCollections(forUserId: userId)) ?? []
@@ -692,6 +988,8 @@ final class LibraryStore: ObservableObject {
         try? saveCollections()
 
         checkedGameIDsForDates.removeAll()
+        gamesMutationEpoch += 1
+        collectionsMutationEpoch += 1
         do {
             try loadGames(for: id)
             try loadCollections(for: id)

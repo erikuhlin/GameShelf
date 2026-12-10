@@ -74,7 +74,7 @@ struct FavoriteGamesSection: View {
                                 // Ta bort-knapp (subtil i hörnet)
                                 Button {
                                     withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                                        profile.removeFavoriteGame(id: game.id.uuidString)
+                                        profile.removeFavoriteGame(id: game.id.uuidString, igdbID: game.igdbID)
                                     }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
@@ -89,7 +89,7 @@ struct FavoriteGamesSection: View {
                         .contextMenu {
                             Button(role: .destructive) {
                                 withAnimation {
-                                    profile.removeFavoriteGame(id: game.id.uuidString)
+                                    profile.removeFavoriteGame(id: game.id.uuidString, igdbID: game.igdbID)
                                 }
                             } label: {
                                 Label("Ta bort från favoriter", systemImage: "trash")

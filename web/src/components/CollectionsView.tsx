@@ -62,6 +62,22 @@ export function CollectionsView({
     setIsSubmitting(true);
     try {
       const pairedUserId = typeof window !== 'undefined' ? localStorage.getItem('gameshelf_paired_user_id') : null;
+      if (!pairedUserId) {
+        const localCol: GameCollection = {
+          id: crypto.randomUUID(),
+          name: name.trim(),
+          description: description.trim(),
+          game_ids: [],
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        onCreateCollection(localCol);
+        setName('');
+        setDescription('');
+        setIsCreating(false);
+        return;
+      }
+
       const payload = {
         user_id: pairedUserId,
         name: name.trim(),
@@ -103,13 +119,26 @@ export function CollectionsView({
     if (!confirm('Är du säker på att du vill ta bort denna samling?')) return;
 
     try {
-      await supabase.from('collections').delete().eq('id', colId);
+      const pairedUserId = typeof window !== 'undefined' ? localStorage.getItem('gameshelf_paired_user_id') : null;
+      if (pairedUserId) {
+        const { error } = await supabase
+          .from('collections')
+          .delete()
+          .eq('id', colId)
+          .eq('user_id', pairedUserId);
+        if (error) {
+          console.error('Error deleting collection:', error);
+          alert('Kunde inte ta bort samlingen från molnet. Kontrollera anslutningen och försök igen.');
+          return;
+        }
+      }
       onDeleteCollection(colId);
       if (selectedCollectionId === colId) {
         setSelectedCollectionId(null);
       }
     } catch (err) {
       console.error('Error deleting collection:', err);
+      alert('Kunde inte ta bort samlingen. Försök igen.');
     }
   };
 

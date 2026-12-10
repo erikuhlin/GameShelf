@@ -165,7 +165,7 @@ function GameDetailModalContent({
   const [hoursPlayed, setHoursPlayed] = useState<number>(effectiveGame.hours_played ?? 0);
   const [storyProgress, setStoryProgress] = useState<GameStoryProgress | null>(
     effectiveGame.story_progress ??
-      (effectiveGame.status === 'completed' ? 'completed' : 'justStarted')
+      (effectiveGame.status === 'completed' ? 'completed' : null)
   );
   const [progressNote, setProgressNote] = useState<string>(effectiveGame.progress_note || '');
   const [noteUpdatedAt, setNoteUpdatedAt] = useState<string | null>(
@@ -183,6 +183,8 @@ function GameDetailModalContent({
   const [newCollectionName, setNewCollectionName] = useState('');
   const [isCreatingCollection, setIsCreatingCollection] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [showRatingsModal, setShowRatingsModal] = useState(false);
   const [lightboxState, setLightboxState] = useState<{
@@ -293,7 +295,7 @@ function GameDetailModalContent({
     setHoursPlayed(effectiveGame.hours_played ?? 0);
     setStoryProgress(
       effectiveGame.story_progress ??
-        (effectiveGame.status === 'completed' ? 'completed' : 'justStarted')
+        (effectiveGame.status === 'completed' ? 'completed' : null)
     );
     setProgressNote(effectiveGame.progress_note || '');
     setNoteUpdatedAt(effectiveGame.note_updated_at || null);
@@ -305,6 +307,8 @@ function GameDetailModalContent({
     setShowPlatformModal(false);
     setShowCollectionPicker(false);
     setShowDeleteConfirm(false);
+    setIsDeleting(false);
+    setDeleteError(null);
     setIsEditingProgressNote(false);
 
     setDeal(null);
@@ -362,7 +366,10 @@ function GameDetailModalContent({
     setPlatforms(effectiveGame.platforms || []);
     setRating(effectiveGame.rating || null);
     setHoursPlayed(effectiveGame.hours_played ?? 0);
-    if (effectiveGame.story_progress) setStoryProgress(effectiveGame.story_progress);
+    setStoryProgress(
+      effectiveGame.story_progress ??
+        (effectiveGame.status === 'completed' ? 'completed' : null)
+    );
     if (effectiveGame.progress_note !== undefined) setProgressNote(effectiveGame.progress_note || '');
     if (effectiveGame.note_updated_at !== undefined) {
       setNoteUpdatedAt(effectiveGame.note_updated_at || null);
@@ -749,11 +756,22 @@ function GameDetailModalContent({
   };
 
   const handleMoveToWishlist = () => {
+    setStatus('notStarted');
+    setIsBacklog(false);
+    setStoryProgress(null);
+    setCompletedYear(null);
+    setCompletedDate(null);
     saveGameUpdates({
       is_owned: false,
       is_backlog: false,
       status: 'notStarted',
+      story_progress: null,
+      completed_year: null,
+      completed_date: null,
     });
+    if (isTargetGoal && onToggleTargetGoal) {
+      onToggleTargetGoal(effectiveGame.id);
+    }
   };
 
   const handleAddToWishlist = () => {
@@ -780,12 +798,30 @@ function GameDetailModalContent({
       onClose();
       return;
     }
+    setIsDeleting(true);
+    setDeleteError(null);
     try {
-      await supabase.from('user_games').delete().eq('id', effectiveGame.id);
+      const pairedUserId =
+        typeof window !== 'undefined' ? localStorage.getItem('gameshelf_paired_user_id') : null;
+      if (pairedUserId) {
+        const { error } = await supabase
+          .from('user_games')
+          .delete()
+          .eq('id', effectiveGame.id)
+          .eq('user_id', pairedUserId);
+        if (error) {
+          console.error('Failed to delete game from Supabase:', error);
+          setDeleteError('Kunde inte ta bort spelet från molnet. Kontrollera anslutningen och försök igen.');
+          return;
+        }
+      }
       if (onDeleteGame) onDeleteGame(effectiveGame.id);
       onClose();
     } catch (err) {
       console.error('Failed to delete game:', err);
+      setDeleteError('Kunde inte ta bort spelet från molnet. Försök igen.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -1353,8 +1389,14 @@ function GameDetailModalContent({
         <DeleteConfirmModal
           gameTitle={game.title}
           isWishlist={isWishlist}
+          isDeleting={isDeleting}
+          errorMessage={deleteError}
           onConfirm={handleDelete}
-          onClose={() => setShowDeleteConfirm(false)}
+          onClose={() => {
+            if (isDeleting) return;
+            setDeleteError(null);
+            setShowDeleteConfirm(false);
+          }}
         />
       )}
 

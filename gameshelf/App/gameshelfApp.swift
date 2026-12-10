@@ -46,11 +46,12 @@ struct gameshelfApp: App {
         if url.host == "pair" || url.path.contains("pair"),
            let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let code = components.queryItems?.first(where: { $0.name == "code" })?.value {
-            let currentGames = store.games
-            let currentCollections = store.collections
             let currentUsername = profile.username
 
             Task {
+                await store.flushPendingDeletes()
+                let currentGames = store.games
+                let currentCollections = store.collections
                 try? await SupabaseSyncService.shared.upsertGames(currentGames)
                 for col in currentCollections {
                     try? await SupabaseSyncService.shared.upsertCollection(col)

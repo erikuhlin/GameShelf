@@ -55,6 +55,7 @@ public final class SupabaseAuthManager: ObservableObject {
     private let sessionStorageKey = "supabase_user_session"
     private let deviceUserKey = "device_user_uuid"
     private let urlSession: URLSession
+    private var refreshTask: Task<Bool, Never>? = nil
 
     public var persistentUserId: UUID {
         if let sessionUser = currentUser, sessionUser.isLinkedWithRealEmail {
@@ -327,6 +328,82 @@ public final class SupabaseAuthManager: ObservableObject {
 
         let decoded = try JSONDecoder().decode(SupabaseSession.self, from: data)
         saveSession(decoded)
+    }
+
+    // MARK: - Token Refresh
+    public func refreshSessionIfNeeded(force: Bool = false) async -> Bool {
+        guard currentUser?.isLinkedWithRealEmail ?? false else {
+            return false
+        }
+        guard let currentSession = session,
+              let refreshToken = currentSession.refreshToken,
+              !refreshToken.isEmpty else {
+            return false
+        }
+
+        if !force, let exp = Self.jwtExpirationTimestamp(currentSession.accessToken) {
+            if exp - Date().timeIntervalSince1970 > 60 {
+                return true
+            }
+        }
+
+        if let existing = refreshTask {
+            return await existing.value
+        }
+
+        let task = Task<Bool, Never> {
+            defer { self.refreshTask = nil }
+
+            guard let url = URL(string: "\(SupabaseConfig.baseURLString)/auth/v1/token?grant_type=refresh_token") else {
+                return false
+            }
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue(SupabaseConfig.anonKey, forHTTPHeaderField: "apikey")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+            let body: [String: Any] = ["refresh_token": refreshToken]
+            guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else {
+                return false
+            }
+            request.httpBody = httpBody
+
+            do {
+                let (data, response) = try await urlSession.data(for: request)
+                guard let httpRes = response as? HTTPURLResponse,
+                      (200...299).contains(httpRes.statusCode),
+                      let decoded = try? JSONDecoder().decode(SupabaseSession.self, from: data),
+                      !decoded.accessToken.isEmpty else {
+                    return false
+                }
+                saveSession(decoded)
+                return true
+            } catch {
+                return false
+            }
+        }
+
+        self.refreshTask = task
+        return await task.value
+    }
+
+    private static func jwtExpirationTimestamp(_ token: String) -> TimeInterval? {
+        let segments = token.split(separator: ".")
+        guard segments.count >= 2 else { return nil }
+        var base64 = String(segments[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = base64.count % 4
+        if remainder > 0 {
+            base64 += String(repeating: "=", count: 4 - remainder)
+        }
+        guard let payloadData = Data(base64Encoded: base64),
+              let json = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any],
+              let expNumber = json["exp"] as? NSNumber else {
+            return nil
+        }
+        return expNumber.doubleValue
     }
 
     // MARK: - Sign Out

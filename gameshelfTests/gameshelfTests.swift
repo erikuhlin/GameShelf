@@ -312,5 +312,190 @@ struct gameshelfTests {
         #expect(suggestions.contains(where: { $0.id == "short_gems" }))
         #expect(suggestions.contains(where: { $0.id == "hidden_gems" }))
     }
+
+    @Test func mergeRemoteGamesHandlesDeletionsAndClearedTodos() {
+        let keptId = UUID()
+        let deletedLocallyId = UUID()
+        let deletedOnWebId = UUID()
+        let offlineCreatedId = UUID()
+        let clearedTodosId = UUID()
+
+        let now = Date()
+        let earlier = now.addingTimeInterval(-3600)
+
+        let keptGame = Game(id: keptId, title: "Kept Game", platforms: ["PS5"], releaseYear: 2024, genres: ["RPG"], developers: [], status: .playing, rating: nil, coverURL: nil, isOwned: true)
+        let deletedLocallyGame = Game(id: deletedLocallyId, title: "Deleted Locally", platforms: ["PS5"], releaseYear: 2024, genres: [], developers: [], status: .notStarted, rating: nil, coverURL: nil, isOwned: false)
+        let deletedOnWebGame = Game(id: deletedOnWebId, title: "Deleted On Web", platforms: ["PC"], releaseYear: 2023, genres: [], developers: [], status: .notStarted, rating: nil, coverURL: nil, isOwned: false)
+        let offlineGame = Game(id: offlineCreatedId, title: "Offline New", platforms: ["Switch"], releaseYear: 2025, genres: [], developers: [], status: .notStarted, rating: nil, coverURL: nil, isOwned: false)
+        let localClearedGame = Game(
+            id: clearedTodosId,
+            title: "Cleared Todos",
+            platforms: ["PC"],
+            releaseYear: 2024,
+            genres: [],
+            developers: [],
+            status: .playing,
+            rating: nil,
+            coverURL: nil,
+            isOwned: true,
+            todos: [],
+            noteUpdatedAt: now
+        )
+
+        let remoteTodoGame = Game(
+            id: clearedTodosId,
+            title: "Cleared Todos",
+            platforms: ["PC"],
+            releaseYear: 2024,
+            genres: [],
+            developers: [],
+            status: .playing,
+            rating: nil,
+            coverURL: nil,
+            isOwned: true,
+            todos: [GameTodoItem(title: "Old task")],
+            noteUpdatedAt: earlier
+        )
+
+        let result = LibraryStore.mergeRemoteGames(
+            localGames: [keptGame, deletedOnWebGame, offlineGame, localClearedGame],
+            remoteGames: [keptGame, deletedLocallyGame, remoteTodoGame],
+            pendingSyncIDs: [offlineCreatedId, clearedTodosId],
+            pendingDeletedIDs: [deletedLocallyId],
+            isFirstSync: false
+        )
+
+        #expect(result.merged.contains(where: { $0.id == keptId }))
+        #expect(!result.merged.contains(where: { $0.id == deletedLocallyId }))
+        #expect(!result.merged.contains(where: { $0.id == deletedOnWebId }))
+        #expect(result.merged.contains(where: { $0.id == offlineCreatedId }))
+        #expect(result.merged.first(where: { $0.id == clearedTodosId })?.todos.isEmpty == true)
+        #expect(result.toPush.contains(where: { $0.id == offlineCreatedId }))
+        #expect(result.toPush.contains(where: { $0.id == clearedTodosId }))
+
+        // Empty remote after first sync clears synced games while preserving pendingSyncIDs
+        let emptyRemoteResult = LibraryStore.mergeRemoteGames(
+            localGames: [keptGame, offlineGame],
+            remoteGames: [],
+            pendingSyncIDs: [offlineCreatedId],
+            pendingDeletedIDs: [],
+            isFirstSync: false
+        )
+        #expect(emptyRemoteResult.merged.map(\.id) == [offlineCreatedId])
+        #expect(emptyRemoteResult.toPush.map(\.id) == [offlineCreatedId])
+    }
+
+    @Test func mergeRemoteCollectionsHandlesDeletionsAndEmptyRemote() {
+        let keptColId = UUID()
+        let deletedLocallyColId = UUID()
+        let deletedOnWebColId = UUID()
+        let offlineColId = UUID()
+
+        let keptCol = GameCollection(id: keptColId, name: "Favorites", gameIDs: [])
+        let deletedLocallyCol = GameCollection(id: deletedLocallyColId, name: "Pending Delete", gameIDs: [])
+        let deletedOnWebCol = GameCollection(id: deletedOnWebColId, name: "Removed On Web", gameIDs: [])
+        let offlineCol = GameCollection(id: offlineColId, name: "Offline Col", gameIDs: [])
+
+        let result = LibraryStore.mergeRemoteCollections(
+            localCollections: [keptCol, deletedOnWebCol, offlineCol],
+            remoteCollections: [keptCol, deletedLocallyCol],
+            pendingSyncIDs: [offlineColId],
+            pendingDeletedIDs: [deletedLocallyColId],
+            isFirstSync: false
+        )
+
+        #expect(result.merged.contains(where: { $0.id == keptColId }))
+        #expect(!result.merged.contains(where: { $0.id == deletedLocallyColId }))
+        #expect(!result.merged.contains(where: { $0.id == deletedOnWebColId }))
+        #expect(result.merged.contains(where: { $0.id == offlineColId }))
+        #expect(result.toPush.map(\.id) == [offlineColId])
+
+        // Deleting last collection on web clears local synced collection
+        let emptyRemoteResult = LibraryStore.mergeRemoteCollections(
+            localCollections: [keptCol, offlineCol],
+            remoteCollections: [],
+            pendingSyncIDs: [offlineColId],
+            pendingDeletedIDs: [],
+            isFirstSync: false
+        )
+        #expect(emptyRemoteResult.merged.map(\.id) == [offlineColId])
+        #expect(emptyRemoteResult.toPush.map(\.id) == [offlineColId])
+    }
+
+    @Test func encodeGameDTOJSONEncodesExplicitNullsAndMatchesKeysAcrossBatch() throws {
+        let userId = UUID()
+        let now = Date()
+
+        let populatedGame = Game(
+            title: "Populated",
+            platforms: ["PlayStation 5"],
+            releaseYear: 2025,
+            genres: ["Action"],
+            developers: ["Studio"],
+            status: .completed,
+            rating: 9,
+            igdbRating: 8.5,
+            coverURL: URL(string: "https://example.com/cover.jpg"),
+            igdbID: 123,
+            firstReleaseDate: 1700000000,
+            estimatedHours: 20,
+            isOwned: true,
+            notes: "Great game",
+            lastPlayedDate: now,
+            startedPlayingDate: now,
+            pausedDate: now,
+            completedYear: 2025,
+            completedDate: now,
+            storyProgress: .completed,
+            hoursPlayed: 22.5,
+            progressNote: "Finished",
+            noteUpdatedAt: now
+        )
+
+        let clearedGame = Game(
+            title: "Cleared",
+            platforms: [],
+            releaseYear: 2026,
+            genres: [],
+            developers: [],
+            status: .notStarted,
+            rating: nil,
+            igdbRating: nil,
+            coverURL: nil,
+            igdbID: nil,
+            firstReleaseDate: nil,
+            estimatedHours: nil,
+            isOwned: false,
+            notes: "",
+            lastPlayedDate: nil,
+            startedPlayingDate: nil,
+            pausedDate: nil,
+            completedYear: nil,
+            completedDate: nil,
+            storyProgress: nil,
+            hoursPlayed: nil,
+            progressNote: nil,
+            noteUpdatedAt: nil
+        )
+
+        let data = try SupabaseSyncService.encodeGameDTOJSON([populatedGame, clearedGame], userId: userId, useCoreColumnsOnly: false)
+        let array = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        #expect(array?.count == 2)
+
+        if let array, array.count == 2 {
+            let firstKeys = Set(array[0].keys)
+            let secondKeys = Set(array[1].keys)
+            #expect(firstKeys == secondKeys)
+
+            let clearedObj = array[1]
+            #expect(clearedObj["platform"] is NSNull)
+            #expect(clearedObj["rating"] is NSNull)
+            #expect(clearedObj["completed_year"] is NSNull)
+            #expect(clearedObj["completed_date"] is NSNull)
+            #expect(clearedObj["story_progress"] is NSNull)
+            #expect(clearedObj["progress_note"] is NSNull)
+            #expect((clearedObj["platforms"] as? [Any])?.isEmpty == true)
+        }
+    }
 }
 

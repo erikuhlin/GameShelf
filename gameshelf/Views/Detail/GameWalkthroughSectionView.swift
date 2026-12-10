@@ -1504,6 +1504,7 @@ struct GameWalkthroughSectionView: View {
         var copy = game
         let wasTemplateItem = category(for: item) != .goal
         copy.todos.removeAll(where: { $0.id == item.id })
+        copy.noteUpdatedAt = Date()
         syncProgress(for: &copy)
         onUpdateGame(copy)
         if isAdminMode && wasTemplateItem {
@@ -1516,6 +1517,7 @@ struct GameWalkthroughSectionView: View {
     private func deleteSteps(at offsets: IndexSet) {
         var copy = game
         copy.todos.remove(atOffsets: offsets)
+        copy.noteUpdatedAt = Date()
         for (idx, _) in copy.todos.enumerated() {
             if copy.todos[idx].order != nil {
                 copy.todos[idx].order = idx + 1
@@ -1578,6 +1580,7 @@ struct GameWalkthroughSectionView: View {
         var copy = game
         copy.todos = []
         copy.progressNote = nil
+        copy.noteUpdatedAt = Date()
         onUpdateGame(copy)
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
     }
@@ -1620,7 +1623,8 @@ struct GameWalkthroughSectionView: View {
            !remoteGame.todos.isEmpty {
             let shouldAdoptRemote: Bool
             if game.todos.isEmpty {
-                shouldAdoptRemote = true
+                let localIsNewerNotes = (game.noteUpdatedAt ?? .distantPast) > (remoteGame.noteUpdatedAt ?? .distantPast)
+                shouldAdoptRemote = !localIsNewerNotes
             } else if remoteGame.todos != game.todos {
                 if let rDate = remoteGame.noteUpdatedAt, let lDate = game.noteUpdatedAt {
                     shouldAdoptRemote = rDate > lDate

@@ -395,10 +395,12 @@ struct DevicePairingView: View {
         isPreparingShare = true
         shareErrorMessage = nil
 
-        let currentGames = store.games
-        let currentCollections = store.collections
-
         Task {
+            // Se till att lokalt raderade spel/samlingar tas bort från molnet först
+            await store.flushPendingDeletes()
+            let currentGames = store.games
+            let currentCollections = store.collections
+
             // Ladda upp alla lokala spel till molnet i en snabb batch så servern har allt
             try? await SupabaseSyncService.shared.upsertGames(currentGames)
             for col in currentCollections {
@@ -430,10 +432,11 @@ struct DevicePairingView: View {
         isPreparingShare = true
         shareErrorMessage = nil
 
-        let currentGames = store.games
-        let currentCollections = store.collections
-
         Task {
+            await store.flushPendingDeletes()
+            let currentGames = store.games
+            let currentCollections = store.collections
+
             try? await SupabaseSyncService.shared.upsertGames(currentGames)
             for col in currentCollections {
                 try? await SupabaseSyncService.shared.upsertCollection(col)

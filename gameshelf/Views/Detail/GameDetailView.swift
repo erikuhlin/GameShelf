@@ -332,7 +332,14 @@ struct GameDetailView: View {
                 },
                 onRemove: {
                     if let g = currentGame {
-                        store.games.removeAll(where: { $0.id == g.id })
+                        let igdbID = g.igdbID ?? remote?.id
+                        store.delete(g)
+                        if let id = igdbID {
+                            mode = .igdb(id: id)
+                        } else {
+                            dismiss()
+                        }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }
                 }
             )
@@ -421,10 +428,12 @@ struct GameDetailView: View {
         .alert("Ta bort från önskelistan?", isPresented: $showingRemoveWishlistAlert) {
             Button("Ta bort", role: .destructive) {
                 if let g = currentGame {
-                    let igdbID = g.igdbID
-                    store.games.removeAll(where: { $0.id == g.id })
+                    let igdbID = g.igdbID ?? remote?.id
+                    store.delete(g)
                     if let id = igdbID {
                         mode = .igdb(id: id)
+                    } else {
+                        dismiss()
                     }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 }
@@ -440,8 +449,8 @@ struct GameDetailView: View {
         ) {
             if let g = currentGame {
                 Button("Ta bort från biblioteket", role: .destructive) {
-                    let igdbID = g.igdbID
-                    store.games.removeAll(where: { $0.id == g.id })
+                    let igdbID = g.igdbID ?? remote?.id
+                    store.delete(g)
                     if let id = igdbID {
                         mode = .igdb(id: id)
                     } else {

@@ -81,6 +81,13 @@ final class ProfileStore: ObservableObject {
     }
 
     private var isUpdatingFromRemote = false
+    private var profileMutationVersion: Int = 0
+    private var syncTask: Task<Void, Never>? = nil
+
+    private var hasPendingProfileSync: Bool {
+        get { UserDefaults.standard.bool(forKey: currentKey("profile.pendingSync")) }
+        set { UserDefaults.standard.set(newValue, forKey: currentKey("profile.pendingSync")) }
+    }
 
     private func currentKey(_ base: String, profileId: UUID? = nil) -> String {
         let pid = profileId ?? ProfileManager.shared.activeProfileId
@@ -471,6 +478,7 @@ final class ProfileStore: ObservableObject {
                     UserDefaults.standard.set(Array(self.platforms), forKey: currentKey(Keys.platforms, profileId: userId))
                     UserDefaults.standard.set(Array(self.favoriteGenres), forKey: currentKey(Keys.favoriteGenres, profileId: userId))
                     UserDefaults.standard.set(Array(self.playFor), forKey: currentKey(Keys.playFor, profileId: userId))
+                    UserDefaults.standard.set(self.favoriteGameIDs, forKey: currentKey(Keys.favoriteGameIDs, profileId: userId))
                     UserDefaults.standard.set(self.annualGamingGoal, forKey: currentKey(Keys.annualGamingGoal, profileId: userId))
                     UserDefaults.standard.set(self.targetGameIDs, forKey: currentKey(Keys.targetGameIDs, profileId: userId))
                     UserDefaults.standard.set(self.playingMood, forKey: currentKey(Keys.playingMood, profileId: userId))
@@ -479,6 +487,8 @@ final class ProfileStore: ObservableObject {
                     UserDefaults.standard.set(self.gotyByYear, forKey: currentKey(Keys.gotyByYear, profileId: userId))
                     UserDefaults.standard.set(self.wrappedGamesByYear, forKey: currentKey(Keys.wrappedGamesByYear, profileId: userId))
                     UserDefaults.standard.set(self.wrappedOrderByYear, forKey: currentKey(Keys.wrappedOrderByYear, profileId: userId))
+                    UserDefaults.standard.set(false, forKey: currentKey("profile.pendingSync", profileId: userId))
+                    UserDefaults.standard.set(false, forKey: currentKey("profile.pendingSync"))
                     ProfileManager.shared.updateActiveProfile(name: self.username, avatarType: self.avatarType)
                 }
             }
@@ -488,6 +498,7 @@ final class ProfileStore: ObservableObject {
     }
 
     public func switchToProfile(id: UUID) {
+        syncTask?.cancel()
         ProfileManager.shared.setActiveProfile(id: id)
         loadProfile(for: id)
         Task { [weak self] in
@@ -495,44 +506,97 @@ final class ProfileStore: ObservableObject {
         }
     }
 
+    private func buildPreferencesData() -> SupabaseSyncService.ProfilePreferencesData {
+        SupabaseSyncService.ProfilePreferencesData(
+            age: self.age,
+            platforms: Array(self.platforms),
+            favoriteGenres: Array(self.favoriteGenres),
+            playFor: Array(self.playFor),
+            favoriteGameIDs: self.favoriteGameIDs,
+            annualGamingGoal: self.annualGamingGoal,
+            avatarType: self.avatarType,
+            targetGameIDs: self.targetGameIDs,
+            playingMood: self.playingMood,
+            gamerBio: self.gamerBio,
+            playstyle: Array(self.playstyle),
+            gotyByYear: self.gotyByYear,
+            wrappedGamesByYear: self.wrappedGamesByYear,
+            wrappedOrderByYear: self.wrappedOrderByYear
+        )
+    }
+
     private func syncToRemote() {
         guard !isUpdatingFromRemote else { return }
-        Task { [weak self] in
+        hasPendingProfileSync = true
+        profileMutationVersion += 1
+        let version = profileMutationVersion
+        let userId = SupabaseAuthManager.shared.persistentUserId
+        let pendingKey = currentKey("profile.pendingSync")
+        let userPendingKey = currentKey("profile.pendingSync", profileId: userId)
+        let uName = self.username
+        let aType = self.avatarType
+        let prefs = buildPreferencesData()
+
+        syncTask?.cancel()
+        syncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if Task.isCancelled { return }
             guard let self = self else { return }
-            let userId = await MainActor.run { SupabaseAuthManager.shared.persistentUserId }
-            let (uName, aType, aAge, pPlatforms, fGenres, pPlayFor, fGameIDs, gGoal, tGameIDs, pMood, gBio, pStyle, gGoty, gWrapped, gOrder) = await MainActor.run {
-                (self.username, self.avatarType, self.age, Array(self.platforms), Array(self.favoriteGenres), Array(self.playFor), self.favoriteGameIDs, self.annualGamingGoal, self.targetGameIDs, self.playingMood, self.gamerBio, Array(self.playstyle), self.gotyByYear, self.wrappedGamesByYear, self.wrappedOrderByYear)
+            do {
+                try await SupabaseSyncService.shared.upsertProfile(
+                    userId: userId,
+                    username: uName,
+                    avatarUrl: aType,
+                    preferences: prefs
+                )
+                await MainActor.run {
+                    if self.profileMutationVersion == version {
+                        UserDefaults.standard.set(false, forKey: pendingKey)
+                        UserDefaults.standard.set(false, forKey: userPendingKey)
+                    }
+                }
+            } catch {
+                // Kvar i pendingSync tills nästa synk
             }
-            let prefs = SupabaseSyncService.ProfilePreferencesData(
-                age: aAge,
-                platforms: pPlatforms,
-                favoriteGenres: fGenres,
-                playFor: pPlayFor,
-                favoriteGameIDs: fGameIDs,
-                annualGamingGoal: gGoal,
-                avatarType: aType,
-                targetGameIDs: tGameIDs,
-                playingMood: pMood,
-                gamerBio: gBio,
-                playstyle: pStyle,
-                gotyByYear: gGoty,
-                wrappedGamesByYear: gWrapped,
-                wrappedOrderByYear: gOrder
-            )
-            try? await SupabaseSyncService.shared.upsertProfile(
-                userId: userId,
-                username: uName,
-                avatarUrl: aType,
-                preferences: prefs
-            )
         }
     }
 
     func syncWithRemote() async {
         let userId = await MainActor.run { SupabaseAuthManager.shared.persistentUserId }
+        let pendingKey = await MainActor.run { self.currentKey("profile.pendingSync") }
+        let userPendingKey = await MainActor.run { self.currentKey("profile.pendingSync", profileId: userId) }
+        let isPending = UserDefaults.standard.bool(forKey: pendingKey) || UserDefaults.standard.bool(forKey: userPendingKey)
+
+        if isPending {
+            let (versionBeforePush, uName, aType, prefs) = await MainActor.run {
+                self.syncTask?.cancel()
+                return (self.profileMutationVersion, self.username, self.avatarType, self.buildPreferencesData())
+            }
+            do {
+                try await SupabaseSyncService.shared.upsertProfile(
+                    userId: userId,
+                    username: uName,
+                    avatarUrl: aType,
+                    preferences: prefs
+                )
+                await MainActor.run {
+                    if self.profileMutationVersion == versionBeforePush {
+                        UserDefaults.standard.set(false, forKey: pendingKey)
+                        UserDefaults.standard.set(false, forKey: userPendingKey)
+                    }
+                }
+                return
+            } catch {
+                print("⚠️ ProfileStore pending push error: \(error)")
+                return
+            }
+        }
+
         do {
+            let versionBeforeFetch = await MainActor.run { self.profileMutationVersion }
             if let result = try await SupabaseSyncService.shared.fetchProfile(userId: userId) {
                 await MainActor.run {
+                    guard self.profileMutationVersion == versionBeforeFetch else { return }
                     self.isUpdatingFromRemote = true
                     defer { self.isUpdatingFromRemote = false }
                     if let u = result.username, !u.isEmpty {
@@ -546,7 +610,10 @@ final class ProfileStore: ObservableObject {
                         if let plats = prefs.platforms { self.platforms = Set(plats) }
                         if let genres = prefs.favoriteGenres { self.favoriteGenres = Set(genres) }
                         if let pf = prefs.playFor { self.playFor = Set(pf) }
-                        if let favs = prefs.favoriteGameIDs { self.favoriteGameIDs = favs }
+                        if let favs = prefs.favoriteGameIDs {
+                            self.favoriteGameIDs = favs
+                            UserDefaults.standard.set(favs, forKey: currentKey(Keys.favoriteGameIDs, profileId: userId))
+                        }
                         if let goal = prefs.annualGamingGoal, goal > 0 {
                             self.annualGamingGoal = goal
                             UserDefaults.standard.set(goal, forKey: currentKey(Keys.annualGamingGoal, profileId: userId))
@@ -574,7 +641,9 @@ final class ProfileStore: ObservableObject {
                     }
                 }
             } else {
-                syncToRemote()
+                await MainActor.run {
+                    self.syncToRemote()
+                }
             }
         } catch {
             print("⚠️ ProfileStore syncWithRemote error: \(error)")
@@ -652,8 +721,14 @@ final class ProfileStore: ObservableObject {
         favoriteGameIDs.append(id)
     }
 
-    func removeFavoriteGame(id: String) {
+    func removeFavoriteGame(id: String, igdbID: Int? = nil) {
         let lower = id.lowercased()
-        favoriteGameIDs.removeAll { $0.lowercased() == lower }
+        let igdbLower = igdbID.map { String($0).lowercased() }
+        favoriteGameIDs.removeAll { entry in
+            let e = entry.lowercased()
+            if e == lower { return true }
+            if let igdbLower, e == igdbLower { return true }
+            return false
+        }
     }
 }

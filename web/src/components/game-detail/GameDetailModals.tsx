@@ -760,6 +760,8 @@ export function RatingsDetailModal({
 interface DeleteConfirmModalProps {
   gameTitle: string;
   isWishlist: boolean;
+  isDeleting?: boolean;
+  errorMessage?: string | null;
   onConfirm: () => void;
   onClose: () => void;
 }
@@ -767,6 +769,8 @@ interface DeleteConfirmModalProps {
 export function DeleteConfirmModal({
   gameTitle,
   isWishlist,
+  isDeleting = false,
+  errorMessage = null,
   onConfirm,
   onClose,
 }: DeleteConfirmModalProps) {
@@ -774,7 +778,7 @@ export function DeleteConfirmModal({
     <div
       className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !isDeleting) onClose();
       }}
     >
       <div className="bg-[#14161d] border border-rose-500/30 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
@@ -793,20 +797,28 @@ export function DeleteConfirmModal({
           </div>
         </div>
 
+        {errorMessage && (
+          <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+            {errorMessage}
+          </div>
+        )}
+
         <div className="flex gap-2 justify-end pt-1">
           <button
             type="button"
+            disabled={isDeleting}
             onClick={onClose}
-            className="px-4 py-2 bg-white/5 hover:bg-white/10 text-zinc-300 text-xs font-semibold rounded-xl transition cursor-pointer"
+            className="px-4 py-2 bg-white/5 hover:bg-white/10 disabled:opacity-50 text-zinc-300 text-xs font-semibold rounded-xl transition cursor-pointer"
           >
             Avbryt
           </button>
           <button
             type="button"
+            disabled={isDeleting}
             onClick={onConfirm}
-            className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+            className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition cursor-pointer"
           >
-            Ja, ta bort
+            {isDeleting ? 'Tar bort...' : 'Ja, ta bort'}
           </button>
         </div>
       </div>

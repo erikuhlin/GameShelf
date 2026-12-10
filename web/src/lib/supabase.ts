@@ -1,12 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import { Game, GameCollection } from '@/types/game';
-import { normalizePlayStatus, inferPlayTypes } from './statusHelper';
 import {
   unpackGameNotes,
   packGameNotes,
   sanitizeUserGamePayload,
   buildCoreUserGamePayload,
   normalizeIgdbRating,
+  normalizeLocalGame,
   type GameMetadataPayload,
   META_REGEX,
 } from './gamePayload';
@@ -27,89 +27,6 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     },
   },
 });
-
-/**
- * Normaliserar och självläker ett spelobjekt (från Supabase eller localStorage).
- * Säkerställer att ägda spel (med aktiv status, backlog, betyg, timmar, etc.) aldrig felaktigt markeras som önskelista.
- */
-export function normalizeLocalGame(g: any): Game {
-  const { notes: cleanNotes, meta } = unpackGameNotes(g.notes);
-  const normalized = normalizePlayStatus(g.status);
-
-  const isBacklog =
-    meta.is_backlog !== undefined
-      ? Boolean(meta.is_backlog)
-      : g.is_backlog !== undefined
-      ? Boolean(g.is_backlog)
-      : normalized.is_backlog;
-
-  // Strikt och självläkande ägarskapsberäkning:
-  // 1. Spel som är under spelning, klara, pausade, avbrutna, i backlog eller har betyg/genomspelningsdata är ALLTID ägda (is_owned: true).
-  const hasPlayHistoryOrActiveStatus =
-    normalized.status === 'playing' ||
-    normalized.status === 'completed' ||
-    normalized.status === 'paused' ||
-    isBacklog ||
-    (g.rating !== undefined && g.rating !== null && Number(g.rating) > 0) ||
-    (g.completed_year !== undefined && g.completed_year !== null) ||
-    (meta.completed_year !== undefined && meta.completed_year !== null) ||
-    Boolean(meta.completed_date || g.completed_date) ||
-    Boolean(meta.hours_played && Number(meta.hours_played) > 0) ||
-    Boolean(meta.story_progress);
-
-  let isOwned: boolean;
-  if (hasPlayHistoryOrActiveStatus) {
-    isOwned = true;
-  } else if (normalized.is_owned_override !== undefined) {
-    isOwned = normalized.is_owned_override;
-  } else if (meta.is_owned !== undefined && meta.is_owned !== null) {
-    isOwned = Boolean(meta.is_owned);
-  } else if (g.is_owned !== undefined && g.is_owned !== null) {
-    isOwned = Boolean(g.is_owned);
-  } else {
-    // Standard för bibliotekspel är ägt
-    isOwned = true;
-  }
-
-  const title = g.title || '';
-  const genres = g.genres || [];
-  const storedTypes = Array.isArray(g.play_types)
-    ? g.play_types
-    : Array.isArray(meta.play_types)
-    ? meta.play_types
-    : null;
-  const playTypes =
-    storedTypes && storedTypes.length > 0 && !(storedTypes.length === 1 && storedTypes[0] === 'singlePlayer')
-      ? storedTypes
-      : inferPlayTypes({ title, genres });
-
-  // Rensa bort gammal auto-stämplad completed_date (som tidigare råkade sättas till updated_at/created_at för Spelminnen utan klardatum)
-  const sanitizedCompletedDate =
-    g.completed_year === null &&
-    !meta.completed_date &&
-    g.completed_date &&
-    (g.completed_date === g.updated_at || g.completed_date === g.created_at)
-      ? null
-      : g.completed_date;
-
-  return {
-    ...g,
-    id: g.id || crypto.randomUUID(),
-    title,
-    genres,
-    platforms: g.platforms || [],
-    developers: g.developers || [],
-    status: normalized.status,
-    is_backlog: isBacklog,
-    is_owned: isOwned,
-    igdb_rating: normalizeIgdbRating(g.igdb_rating),
-    rating: g.rating ? Math.round(Number(g.rating)) : undefined,
-    play_types: playTypes,
-    notes: cleanNotes,
-    todos: Array.isArray(g.todos) ? g.todos : [],
-    completed_date: sanitizedCompletedDate,
-  };
-}
 
 function normalizeStoryProgress(raw: any, isCompleted: boolean): any {
   if (!raw) return isCompleted ? 'completed' : null;

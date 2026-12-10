@@ -74,7 +74,7 @@ nonisolated enum SupabaseDateParser: Sendable {
 actor SupabaseSyncService {
     static let shared = SupabaseSyncService()
 
-    private struct SupabaseGameDTO: Codable, Sendable {
+    private nonisolated struct SupabaseGameDTO: Codable, Sendable {
         var id: UUID
         var user_id: UUID?
         var title: String
@@ -122,40 +122,40 @@ actor SupabaseSyncService {
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(id, forKey: .id)
-            try container.encodeIfPresent(user_id, forKey: .user_id)
+            try container.encode(user_id, forKey: .user_id)
             try container.encode(title, forKey: .title)
-            try container.encodeIfPresent(platform, forKey: .platform)
-            try container.encodeIfPresent(platforms, forKey: .platforms)
-            try container.encodeIfPresent(release_year, forKey: .release_year)
-            try container.encodeIfPresent(genres, forKey: .genres)
-            try container.encodeIfPresent(developers, forKey: .developers)
-            try container.encodeIfPresent(status, forKey: .status)
-            try container.encodeIfPresent(rating, forKey: .rating)
-            try container.encodeIfPresent(igdb_rating, forKey: .igdb_rating)
-            try container.encodeIfPresent(cover_url, forKey: .cover_url)
-            try container.encodeIfPresent(igdb_id, forKey: .igdb_id)
-            try container.encodeIfPresent(estimated_hours, forKey: .estimated_hours)
-            try container.encodeIfPresent(is_owned, forKey: .is_owned)
-            try container.encodeIfPresent(todos, forKey: .todos)
-            try container.encodeIfPresent(created_at, forKey: .created_at)
+            try container.encode(platform, forKey: .platform)
+            try container.encode(platforms ?? [], forKey: .platforms)
+            try container.encode(release_year, forKey: .release_year)
+            try container.encode(genres ?? [], forKey: .genres)
+            try container.encode(developers ?? [], forKey: .developers)
+            try container.encode(status ?? PlayStatus.notStarted.rawValue, forKey: .status)
+            try container.encode(rating, forKey: .rating)
+            try container.encode(igdb_rating, forKey: .igdb_rating)
+            try container.encode(cover_url, forKey: .cover_url)
+            try container.encode(igdb_id, forKey: .igdb_id)
+            try container.encode(estimated_hours, forKey: .estimated_hours)
+            try container.encode(is_owned ?? true, forKey: .is_owned)
+            try container.encode(todos ?? [], forKey: .todos)
+            try container.encode(created_at ?? SupabaseDateParser.string(from: Date()), forKey: .created_at)
 
             if useCoreColumnsOnly {
-                try container.encodeIfPresent(packed_notes_with_meta ?? notes, forKey: .notes)
+                try container.encode(packed_notes_with_meta ?? notes ?? "", forKey: .notes)
             } else {
-                try container.encodeIfPresent(first_release_date, forKey: .first_release_date)
-                try container.encodeIfPresent(notes, forKey: .notes)
-                try container.encodeIfPresent(completed_year, forKey: .completed_year)
-                try container.encodeIfPresent(completed_date, forKey: .completed_date)
-                try container.encodeIfPresent(story_progress, forKey: .story_progress)
-                try container.encodeIfPresent(hours_played, forKey: .hours_played)
-                try container.encodeIfPresent(progress_note, forKey: .progress_note)
-                try container.encodeIfPresent(note_updated_at, forKey: .note_updated_at)
-                try container.encodeIfPresent(play_types, forKey: .play_types)
-                try container.encodeIfPresent(priority, forKey: .priority)
-                try container.encodeIfPresent(is_backlog, forKey: .is_backlog)
-                try container.encodeIfPresent(last_played_date, forKey: .last_played_date)
-                try container.encodeIfPresent(started_playing_date, forKey: .started_playing_date)
-                try container.encodeIfPresent(paused_date, forKey: .paused_date)
+                try container.encode(first_release_date, forKey: .first_release_date)
+                try container.encode(notes ?? "", forKey: .notes)
+                try container.encode(completed_year, forKey: .completed_year)
+                try container.encode(completed_date, forKey: .completed_date)
+                try container.encode(story_progress, forKey: .story_progress)
+                try container.encode(hours_played, forKey: .hours_played)
+                try container.encode(progress_note, forKey: .progress_note)
+                try container.encode(note_updated_at, forKey: .note_updated_at)
+                try container.encode(play_types ?? [GamePlayType.singlePlayer.rawValue], forKey: .play_types)
+                try container.encode(priority ?? PlayPriority.none.rawValue, forKey: .priority)
+                try container.encode(is_backlog ?? false, forKey: .is_backlog)
+                try container.encode(last_played_date, forKey: .last_played_date)
+                try container.encode(started_playing_date, forKey: .started_playing_date)
+                try container.encode(paused_date, forKey: .paused_date)
             }
         }
 
@@ -456,6 +456,42 @@ actor SupabaseSyncService {
         return request
     }
 
+    private func performRequest(endpoint: String, method: String = "GET", body: Data? = nil, prefer: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        let isLinked = await MainActor.run {
+            SupabaseAuthManager.shared.currentUser?.isLinkedWithRealEmail ?? false
+        }
+        if isLinked {
+            _ = await SupabaseAuthManager.shared.refreshSessionIfNeeded(force: false)
+        }
+
+        guard let request = await makeRequest(endpoint: endpoint, method: method, body: body, prefer: prefer) else {
+            throw URLError(.badURL)
+        }
+
+        let (data, response) = try await session.data(for: request)
+        guard var httpResponse = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+
+        if httpResponse.statusCode == 401 && isLinked {
+            let refreshed = await SupabaseAuthManager.shared.refreshSessionIfNeeded(force: true)
+            if refreshed,
+               let retryRequest = await makeRequest(endpoint: endpoint, method: method, body: body, prefer: prefer) {
+                let (retryData, retryResponse) = try await session.data(for: retryRequest)
+                if let retryHttp = retryResponse as? HTTPURLResponse {
+                    return (retryData, retryHttp)
+                }
+            }
+        }
+
+        return (data, httpResponse)
+    }
+
+    nonisolated static func encodeGameDTOJSON(_ games: [Game], userId: UUID, useCoreColumnsOnly: Bool = false) throws -> Data {
+        let dtos = games.map { SupabaseGameDTO(from: $0, userId: userId, useCoreColumnsOnly: useCoreColumnsOnly) }
+        return try JSONEncoder().encode(dtos)
+    }
+
     // MARK: - One-Time Migration
     /// Engångsmigrering som läser in lokala spel och laddar upp dem till Supabase vid första anslutning
     func migrateLocalGamesIfNeeded(localGames: [Game]) async {
@@ -470,14 +506,10 @@ actor SupabaseSyncService {
     func fetchRemoteGame(id: UUID) async throws -> Game? {
         guard SupabaseConfig.isSyncEnabled else { return nil }
         let currentUserId = await MainActor.run { SupabaseAuthManager.shared.persistentUserId }
-        guard let request = await makeRequest(
-            endpoint: "user_games?id=eq.\(id.uuidString)&user_id=eq.\(currentUserId.uuidString)&select=*&limit=1"
-        ) else {
-            return nil
-        }
-
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
+        let (data, httpResponse) = try await performRequest(
+            endpoint: "user_games?id=eq.\(id.uuidString.lowercased())&user_id=eq.\(currentUserId.uuidString.lowercased())&select=*&limit=1"
+        )
+        guard (200...299).contains(httpResponse.statusCode) else {
             return nil
         }
 
@@ -494,12 +526,10 @@ actor SupabaseSyncService {
         } else {
             currentUserId = await MainActor.run { SupabaseAuthManager.shared.persistentUserId }
         }
-        guard let request = await makeRequest(endpoint: "user_games?user_id=eq.\(currentUserId.uuidString)&select=*&order=created_at.desc") else {
-            throw URLError(.badURL)
-        }
-
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
+        let (data, httpResponse) = try await performRequest(
+            endpoint: "user_games?user_id=eq.\(currentUserId.uuidString.lowercased())&select=*&order=created_at.desc"
+        )
+        guard (200...299).contains(httpResponse.statusCode) else {
             throw URLError(.badServerResponse)
         }
 
@@ -521,20 +551,15 @@ actor SupabaseSyncService {
         let batchSize = 50
         for i in stride(from: 0, to: games.count, by: batchSize) {
             let chunk = Array(games[i..<min(i + batchSize, games.count)])
-            let dtos = chunk.map { SupabaseGameDTO(from: $0, userId: currentUserId, useCoreColumnsOnly: useCoreUserGamesSchemaOnly) }
-            let data = try JSONEncoder().encode(dtos)
+            let data = try Self.encodeGameDTOJSON(chunk, userId: currentUserId, useCoreColumnsOnly: useCoreUserGamesSchemaOnly)
 
-            guard let request = await makeRequest(
+            let (respData, httpResponse) = try await performRequest(
                 endpoint: "user_games",
                 method: "POST",
                 body: data,
                 prefer: "resolution=merge-duplicates,return=minimal"
-            ) else {
-                throw URLError(.badURL)
-            }
-
-            let (respData, response) = try await session.data(for: request)
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 500
+            )
+            let statusCode = httpResponse.statusCode
             guard (200...299).contains(statusCode) else {
                 let err = String(data: respData, encoding: .utf8) ?? "Kunde inte spara spel"
                 print("❌ upsertGames error (\(statusCode)): \(err)")
@@ -543,16 +568,14 @@ actor SupabaseSyncService {
                 // spara med bas-kolumnerna där todos ingår och övrig metadata ligger i <!--GS_META:...-->
                 if !useCoreUserGamesSchemaOnly,
                    statusCode == 400 || err.contains("PGRST204") || err.contains("42703") || err.contains("column") || err.contains("schema cache") || err.contains("first_release_date") {
-                    let fallbackDtos = chunk.map { SupabaseGameDTO(from: $0, userId: currentUserId, useCoreColumnsOnly: true) }
-                    if let fbData = try? JSONEncoder().encode(fallbackDtos),
-                       let fbReq = await makeRequest(
+                    if let fbData = try? Self.encodeGameDTOJSON(chunk, userId: currentUserId, useCoreColumnsOnly: true),
+                       let (_, fbResp) = try? await performRequest(
                            endpoint: "user_games",
                            method: "POST",
                            body: fbData,
                            prefer: "resolution=merge-duplicates,return=minimal"
                        ),
-                       let (_, fbResp) = try? await session.data(for: fbReq),
-                       (200...299).contains((fbResp as? HTTPURLResponse)?.statusCode ?? 500) {
+                       (200...299).contains(fbResp.statusCode) {
                         useCoreUserGamesSchemaOnly = true
                         continue
                     }
@@ -571,16 +594,16 @@ actor SupabaseSyncService {
     /// Tar bort ett spel från Supabase
     func deleteGame(id: UUID) async throws {
         guard SupabaseConfig.isSyncEnabled else { return }
-        guard let request = await makeRequest(
-            endpoint: "user_games?id=eq.\(id.uuidString)",
+        let currentUserId = await MainActor.run { SupabaseAuthManager.shared.persistentUserId }
+        let (respData, httpResponse) = try await performRequest(
+            endpoint: "user_games?id=eq.\(id.uuidString.lowercased())&user_id=eq.\(currentUserId.uuidString.lowercased())",
             method: "DELETE"
-        ) else {
-            throw URLError(.badURL)
-        }
-
-        let (_, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            throw URLError(.badServerResponse)
+        )
+        let statusCode = httpResponse.statusCode
+        guard (200...299).contains(statusCode) else {
+            let err = String(data: respData, encoding: .utf8) ?? "Kunde inte ta bort spel"
+            print("❌ deleteGame error (\(statusCode)): \(err)")
+            throw NSError(domain: "SyncError", code: statusCode, userInfo: [NSLocalizedDescriptionKey: err])
         }
     }
 
@@ -595,12 +618,10 @@ actor SupabaseSyncService {
         } else {
             currentUserId = await MainActor.run { SupabaseAuthManager.shared.persistentUserId }
         }
-        guard let request = await makeRequest(endpoint: "collections?user_id=eq.\(currentUserId.uuidString)&select=*&order=created_at.desc") else {
-            throw URLError(.badURL)
-        }
-
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
+        let (data, httpResponse) = try await performRequest(
+            endpoint: "collections?user_id=eq.\(currentUserId.uuidString.lowercased())&select=*&order=created_at.desc"
+        )
+        guard (200...299).contains(httpResponse.statusCode) else {
             throw URLError(.badServerResponse)
         }
 
@@ -615,17 +636,13 @@ actor SupabaseSyncService {
         let dto = SupabaseCollectionDTO(from: collection, userId: currentUserId)
         let data = try JSONEncoder().encode(dto)
 
-        guard let request = await makeRequest(
+        let (respData, httpResponse) = try await performRequest(
             endpoint: "collections",
             method: "POST",
             body: data,
             prefer: "resolution=merge-duplicates,return=representation"
-        ) else {
-            throw URLError(.badURL)
-        }
-
-        let (respData, response) = try await session.data(for: request)
-        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 500
+        )
+        let statusCode = httpResponse.statusCode
         guard (200...299).contains(statusCode) else {
             let err = String(data: respData, encoding: .utf8) ?? "Kunde inte spara samling"
             print("❌ upsertCollection error (\(statusCode)): \(err)")
@@ -636,16 +653,16 @@ actor SupabaseSyncService {
     /// Tar bort en samling från Supabase
     func deleteCollection(id: UUID) async throws {
         guard SupabaseConfig.isSyncEnabled else { return }
-        guard let request = await makeRequest(
-            endpoint: "collections?id=eq.\(id.uuidString)",
+        let currentUserId = await MainActor.run { SupabaseAuthManager.shared.persistentUserId }
+        let (respData, httpResponse) = try await performRequest(
+            endpoint: "collections?id=eq.\(id.uuidString.lowercased())&user_id=eq.\(currentUserId.uuidString.lowercased())",
             method: "DELETE"
-        ) else {
-            throw URLError(.badURL)
-        }
-
-        let (_, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            throw URLError(.badServerResponse)
+        )
+        let statusCode = httpResponse.statusCode
+        guard (200...299).contains(statusCode) else {
+            let err = String(data: respData, encoding: .utf8) ?? "Kunde inte ta bort samling"
+            print("❌ deleteCollection error (\(statusCode)): \(err)")
+            throw NSError(domain: "SyncError", code: statusCode, userInfo: [NSLocalizedDescriptionKey: err])
         }
     }
 
@@ -676,14 +693,12 @@ actor SupabaseSyncService {
     }
 
     func fetchProfile(userId: UUID) async throws -> (username: String?, avatarUrl: String?, preferences: ProfilePreferencesData?)? {
-        guard let request = await makeRequest(
-            endpoint: "profiles?id=eq.\(userId.uuidString)&select=*",
+        let (data, httpResponse) = try await performRequest(
+            endpoint: "profiles?id=eq.\(userId.uuidString.lowercased())&select=*",
             method: "GET"
-        ) else { return nil }
-
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            return nil
+        )
+        guard (200...299).contains(httpResponse.statusCode) else {
+            throw URLError(.badServerResponse)
         }
 
         let records = try JSONDecoder().decode([RemoteProfileRecord].self, from: data)
@@ -707,7 +722,7 @@ actor SupabaseSyncService {
         let fullNameJSON = String(data: prefsData, encoding: .utf8) ?? "{}"
 
         let record = RemoteProfileRecord(
-            id: userId.uuidString,
+            id: userId.uuidString.lowercased(),
             username: username,
             full_name: fullNameJSON,
             avatar_url: avatarUrl,
@@ -715,19 +730,17 @@ actor SupabaseSyncService {
         )
 
         let body = try JSONEncoder().encode(record)
-        guard let request = await makeRequest(
+        let (respData, httpResponse) = try await performRequest(
             endpoint: "profiles",
             method: "POST",
             body: body,
             prefer: "resolution=merge-duplicates,return=representation"
-        ) else { return }
-
-        let (respData, response) = try await session.data(for: request)
-        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 500
+        )
+        let statusCode = httpResponse.statusCode
         guard (200...299).contains(statusCode) else {
             let err = String(data: respData, encoding: .utf8) ?? "Kunde inte spara profil"
             print("❌ upsertProfile error (\(statusCode)): \(err)")
-            return
+            throw NSError(domain: "SyncError", code: statusCode, userInfo: [NSLocalizedDescriptionKey: err])
         }
     }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Game, GameCollection, PlayStatus, PLAY_STATUSES } from '@/types/game';
 import {
   supabase,
@@ -11,6 +11,7 @@ import {
   buildCoreUserGamePayload,
   updateUserGameInSupabase,
   normalizeLocalGame,
+  filterGuestGamesForMigration,
 } from '@/lib/supabase';
 import { getStatusDisplayTitle, inferPlayTypes, isMultiplayerOrOngoing } from '@/lib/statusHelper';
 import { Header, ViewMode } from '@/components/Header';
@@ -119,6 +120,8 @@ export default function HomePage() {
   } | null>(null);
   const [selectedGame, setSelectedGame] = useState<Game | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const lastSyncRef = useRef<number>(0);
+  const isMergingGuestGamesRef = useRef<boolean>(false);
 
   // Global snabbtangent: ⌘K / Ctrl+K för Spotlight
   useEffect(() => {
@@ -186,12 +189,16 @@ export default function HomePage() {
           const uid = session.user.id;
           const email = session.user.email || '';
           const name = session.user.user_metadata?.username || email.split('@')[0] || 'Spelare';
-          setPairedUserId(uid);
-          localStorage.setItem('gameshelf_paired_user_id', uid);
-          localStorage.setItem('gameshelf_profile_name', name);
-          setProfileName(name);
-          fetchRemoteProfile(uid);
-          handlePairedAndMerge(uid, name);
+          const isNewPairing = !savedUserId || savedUserId !== uid;
+          if (isNewPairing) {
+            handlePairedAndMerge(uid, name);
+          } else {
+            setPairedUserId(uid);
+            localStorage.setItem('gameshelf_paired_user_id', uid);
+            localStorage.setItem('gameshelf_profile_name', name);
+            setProfileName(name);
+            fetchRemoteProfile(uid);
+          }
 
           // Inloggad användare: återställ senast använda vy eller standard till bibliotekshylla
           const savedView = localStorage.getItem('gameshelf_view_mode') as ViewMode;
@@ -215,20 +222,30 @@ export default function HomePage() {
       });
 
       const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+        if (event === 'TOKEN_REFRESHED') {
+          return;
+        }
         if (session?.user) {
           const uid = session.user.id;
           const email = session.user.email || '';
           const name = session.user.user_metadata?.username || email.split('@')[0] || 'Spelare';
-          setPairedUserId(uid);
-          localStorage.setItem('gameshelf_paired_user_id', uid);
-          localStorage.setItem('gameshelf_profile_name', name);
-          setProfileName(name);
-          fetchRemoteProfile(uid);
-          handlePairedAndMerge(uid, name);
+          const existingPairedId = localStorage.getItem('gameshelf_paired_user_id');
+          const isNewPairing = !existingPairedId || existingPairedId !== uid;
+          if (event === 'SIGNED_IN' && isNewPairing) {
+            handlePairedAndMerge(uid, name);
+          } else {
+            setPairedUserId(uid);
+            localStorage.setItem('gameshelf_paired_user_id', uid);
+            localStorage.setItem('gameshelf_profile_name', name);
+            setProfileName(name);
+            fetchRemoteProfile(uid);
+          }
 
-          const savedView = localStorage.getItem('gameshelf_view_mode') as ViewMode;
-          if (savedView) setViewMode(savedView);
-          else setViewMode('shelf');
+          if (event === 'SIGNED_IN') {
+            const savedView = localStorage.getItem('gameshelf_view_mode') as ViewMode;
+            if (savedView) setViewMode(savedView);
+            else setViewMode('shelf');
+          }
         } else if (event === 'SIGNED_OUT') {
           handleLogout();
         }
@@ -685,7 +702,22 @@ export default function HomePage() {
       }
     }
 
+    lastSyncRef.current = Date.now();
     loadRemoteLibrary();
+
+    const handleResumeSync = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastSyncRef.current < 5000) return;
+      lastSyncRef.current = now;
+      loadRemoteLibrary();
+      if (pairedUserId) {
+        fetchRemoteProfile(pairedUserId);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('online', handleResumeSync);
 
     // Supabase Realtime Channel för användarens spel
     const gamesChannel = supabase
@@ -693,43 +725,61 @@ export default function HomePage() {
       .on(
         'postgres_changes',
         {
-          event: '*',
+          event: 'INSERT',
           schema: 'public',
           table: 'user_games',
           filter: `user_id=eq.${pairedUserId}`,
         },
         (payload: any) => {
-          if (payload.eventType === 'INSERT') {
-            const newGame = mapSupabaseGame(payload.new);
-            setGames((prev) => {
-              const next = [newGame, ...prev.filter((g) => g.id !== newGame.id)];
-              if (typeof window !== 'undefined') {
-                localStorage.setItem('gameshelf_local_games', JSON.stringify(next));
-              }
-              return next;
-            });
-          } else if (payload.eventType === 'UPDATE') {
-            const updated = mapSupabaseGame(payload.new);
-            setGames((prev) => {
-              const next = prev.map((g) => (g.id === updated.id ? updated : g));
-              if (typeof window !== 'undefined') {
-                localStorage.setItem('gameshelf_local_games', JSON.stringify(next));
-              }
-              return next;
-            });
-            setSelectedGame((current) => (current?.id === updated.id ? updated : current));
-          } else if (payload.eventType === 'DELETE') {
-            const deletedId = payload.old?.id;
-            if (deletedId) {
-              setGames((prev) => {
-                const next = prev.filter((g) => g.id !== deletedId);
-                if (typeof window !== 'undefined') {
-                  localStorage.setItem('gameshelf_local_games', JSON.stringify(next));
-                }
-                return next;
-              });
-              setSelectedGame((current) => (current?.id === deletedId ? null : current));
+          const newGame = mapSupabaseGame(payload.new);
+          setGames((prev) => {
+            const next = [newGame, ...prev.filter((g) => g.id !== newGame.id)];
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('gameshelf_local_games', JSON.stringify(next));
             }
+            return next;
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'user_games',
+          filter: `user_id=eq.${pairedUserId}`,
+        },
+        (payload: any) => {
+          const updated = mapSupabaseGame(payload.new);
+          setGames((prev) => {
+            const next = prev.map((g) => (g.id === updated.id ? updated : g));
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('gameshelf_local_games', JSON.stringify(next));
+            }
+            return next;
+          });
+          setSelectedGame((current) => (current?.id === updated.id ? updated : current));
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'user_games',
+        },
+        (payload: any) => {
+          const deletedId = payload.old?.id;
+          if (deletedId) {
+            setGames((prev) => {
+              if (!prev.some((g) => g.id === deletedId)) return prev;
+              const next = prev.filter((g) => g.id !== deletedId);
+              if (typeof window !== 'undefined') {
+                localStorage.setItem('gameshelf_local_games', JSON.stringify(next));
+              }
+              return next;
+            });
+            setSelectedGame((current) => (current?.id === deletedId ? null : current));
           }
         }
       )
@@ -741,40 +791,68 @@ export default function HomePage() {
       .on(
         'postgres_changes',
         {
-          event: '*',
+          event: 'INSERT',
           schema: 'public',
           table: 'collections',
           filter: `user_id=eq.${pairedUserId}`,
         },
         (payload: any) => {
-          if (payload.eventType === 'INSERT') {
-            const newCol = mapSupabaseCollection(payload.new);
+          const newCol = mapSupabaseCollection(payload.new);
+          setCollections((prev) => {
+            const next = [newCol, ...prev.filter((c) => c.id !== newCol.id)];
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('gameshelf_local_collections', JSON.stringify(next));
+            }
+            return next;
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'collections',
+          filter: `user_id=eq.${pairedUserId}`,
+        },
+        (payload: any) => {
+          const updated = mapSupabaseCollection(payload.new);
+          setCollections((prev) => {
+            const next = prev.map((c) => (c.id === updated.id ? updated : c));
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('gameshelf_local_collections', JSON.stringify(next));
+            }
+            return next;
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'collections',
+        },
+        (payload: any) => {
+          const deletedId = payload.old?.id;
+          if (deletedId) {
             setCollections((prev) => {
-              const next = [newCol, ...prev.filter((c) => c.id !== newCol.id)];
+              if (!prev.some((c) => c.id === deletedId)) return prev;
+              const next = prev.filter((c) => c.id !== deletedId);
               if (typeof window !== 'undefined') {
                 localStorage.setItem('gameshelf_local_collections', JSON.stringify(next));
               }
               return next;
             });
-          } else if (payload.eventType === 'UPDATE') {
-            const updated = mapSupabaseCollection(payload.new);
-            setCollections((prev) =>
-              prev.map((c) => (c.id === updated.id ? updated : c))
-            );
-          } else if (payload.eventType === 'DELETE') {
-            const deletedId = payload.old?.id;
-            if (deletedId) {
-              setCollections((prev) => prev.filter((c) => c.id !== deletedId));
-              if (selectedCollectionId === deletedId) {
-                setSelectedCollectionId(null);
-              }
-            }
+            setSelectedCollectionId((current) => (current === deletedId ? null : current));
           }
         }
       )
       .subscribe();
 
     return () => {
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('online', handleResumeSync);
       supabase.removeChannel(gamesChannel);
       supabase.removeChannel(collectionsChannel);
     };
@@ -1322,6 +1400,12 @@ export default function HomePage() {
   const handleAddDiscoveryGameToLibrary = handleAddGameToLibraryOrWishlist;
 
   const handleDeleteGame = (gameId: string) => {
+    const deletedGame = games.find((g) => g.id === gameId);
+    const matchIds = new Set<string>([gameId.toLowerCase()]);
+    if (deletedGame?.igdb_id !== undefined && deletedGame?.igdb_id !== null) {
+      matchIds.add(String(deletedGame.igdb_id).toLowerCase());
+    }
+
     setGames((prev) => {
       const next = prev.filter((g) => g.id !== gameId);
       if (typeof window !== 'undefined') {
@@ -1329,6 +1413,76 @@ export default function HomePage() {
       }
       return next;
     });
+
+    const modifiedCollections = collections
+      .map((col) => {
+        const currentIds = col.game_ids || [];
+        const filteredIds = currentIds.filter((id) => !matchIds.has(id.toLowerCase()));
+        return filteredIds.length !== currentIds.length
+          ? { ...col, game_ids: filteredIds }
+          : null;
+      })
+      .filter((c): c is GameCollection => Boolean(c));
+
+    if (modifiedCollections.length > 0) {
+      const modMap = new Map(modifiedCollections.map((c) => [c.id, c]));
+      setCollections((prev) => {
+        const next = prev.map((c) => modMap.get(c.id) || c);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('gameshelf_local_collections', JSON.stringify(next));
+        }
+        return next;
+      });
+
+      if (pairedUserId) {
+        modifiedCollections.forEach((col) => {
+          supabase
+            .from('collections')
+            .update({ game_ids: col.game_ids })
+            .eq('id', col.id)
+            .eq('user_id', pairedUserId)
+            .then(({ error }) => {
+              if (error) {
+                console.error('Failed to remove deleted game from collection:', error);
+              }
+            });
+        });
+      }
+    }
+
+    if (userProfile) {
+      const currentTargets = userProfile.targetGameIDs || [];
+      const currentFavs = userProfile.favoriteGameIDs || [];
+      const nextTargets = currentTargets.filter((id) => !matchIds.has(id.toLowerCase()));
+      const nextFavs = currentFavs.filter((id) => !matchIds.has(id.toLowerCase()));
+      if (nextTargets.length !== currentTargets.length || nextFavs.length !== currentFavs.length) {
+        handleUpdateProfile({
+          targetGameIDs: nextTargets,
+          favoriteGameIDs: nextFavs,
+        });
+      }
+    }
+  };
+
+  const handleCollectionCreated = (col: GameCollection) => {
+    setCollections((prev) => {
+      const next = [col, ...prev.filter((c) => c.id !== col.id)];
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('gameshelf_local_collections', JSON.stringify(next));
+      }
+      return next;
+    });
+  };
+
+  const handleCollectionDeleted = (colId: string) => {
+    setCollections((prev) => {
+      const next = prev.filter((c) => c.id !== colId);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('gameshelf_local_collections', JSON.stringify(next));
+      }
+      return next;
+    });
+    setSelectedCollectionId((current) => (current === colId ? null : current));
   };
 
   const handleToggleTargetGoal = (gameId: string) => {
@@ -1385,12 +1539,27 @@ export default function HomePage() {
       : [...currentIds, gameId];
 
     const updatedCol = { ...col, game_ids: nextIds };
-    setCollections((prev) => prev.map((c) => (c.id === colId ? updatedCol : c)));
+    setCollections((prev) => {
+      const next = prev.map((c) => (c.id === colId ? updatedCol : c));
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('gameshelf_local_collections', JSON.stringify(next));
+      }
+      return next;
+    });
 
-    try {
-      await supabase.from('collections').update({ game_ids: nextIds }).eq('id', colId);
-    } catch (err) {
-      console.error('Failed to update collection members:', err);
+    if (pairedUserId) {
+      try {
+        const { error } = await supabase
+          .from('collections')
+          .update({ game_ids: nextIds })
+          .eq('id', colId)
+          .eq('user_id', pairedUserId);
+        if (error) {
+          console.error('Failed to update collection members:', error);
+        }
+      } catch (err) {
+        console.error('Failed to update collection members:', err);
+      }
     }
   };
 
@@ -1462,67 +1631,110 @@ export default function HomePage() {
   };
 
   const handlePairedAndMerge = async (userId: string, username?: string) => {
+    // Snapshot lokala spel synkront innan async/state-uppdateringar så loadRemoteLibrary() inte hinner skriva över localStorage
+    let candidateGames = games;
+    if (candidateGames.length === 0 && typeof window !== 'undefined') {
+      try {
+        const cached = localStorage.getItem('gameshelf_local_games');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) {
+            candidateGames = parsed.map(normalizeLocalGame);
+          }
+        }
+      } catch {}
+    }
+
     const user = username?.trim() || (userId ? 'Spelare' : '');
     if (typeof window !== 'undefined') {
       if (user) localStorage.setItem('gameshelf_profile_name', user);
       if (userId) localStorage.setItem('gameshelf_paired_user_id', userId);
     }
     setProfileName(user);
-    if (userId) {
-      setPairedUserId(userId);
-      await fetchRemoteProfile(userId);
+
+    if (!userId) {
+      setPairedUserId(null);
+      return;
     }
 
-    // Identifiera gästspel som skapats lokalt och migrera dem till användarens konto
+    if (isMergingGuestGamesRef.current) {
+      setPairedUserId(userId);
+      return;
+    }
+    isMergingGuestGamesRef.current = true;
+
+    // Identifiera äkta gästspel som skapats lokalt (utan user_id) och migrera dem till användarens konto
     try {
-      const { data: dbGames } = await supabase
-        .from('user_games')
-        .select('title, igdb_id')
-        .eq('user_id', userId);
+      const guestCandidates = candidateGames.filter((g) => !g.user_id);
+      if (guestCandidates.length > 0) {
+        const { data: dbGames } = await supabase
+          .from('user_games')
+          .select('title, igdb_id')
+          .eq('user_id', userId);
 
-      const existingTitles = new Set(
-        (dbGames || []).map((g: any) => (g.title || '').trim().toLowerCase())
-      );
-      const existingIgdbIds = new Set(
-        (dbGames || []).map((g: any) => g.igdb_id).filter(Boolean)
-      );
-
-      const guestGamesToMigrate = games.filter((localGame) => {
-        const titleMatch = existingTitles.has(localGame.title.trim().toLowerCase());
-        const igdbMatch = localGame.igdb_id && existingIgdbIds.has(localGame.igdb_id);
-        return !titleMatch && !igdbMatch;
-      });
-
-      if (guestGamesToMigrate.length > 0) {
-        const payloadToInsert = guestGamesToMigrate.map((g) =>
-          sanitizeUserGamePayload({
-            user_id: userId,
-            title: g.title,
-            cover_url: g.cover_url || null,
-            platforms: g.platforms || [],
-            release_year: g.release_year || null,
-            genres: g.genres || [],
-            developers: g.developers || [],
-            status: g.status || 'notStarted',
-            is_owned: g.is_owned ?? true,
-            rating: g.rating || null,
-            igdb_rating: g.igdb_rating || null,
-            estimated_hours: g.estimated_hours || null,
-            notes: g.notes || '',
-            todos: g.todos || [],
-            completed_year: g.completed_year,
-            completed_date: g.completed_date,
-            story_progress: g.story_progress,
-          })
+        const guestGamesToMigrate = filterGuestGamesForMigration(
+          guestCandidates,
+          dbGames || []
         );
 
-        await supabase.from('user_games').insert(payloadToInsert);
+        if (guestGamesToMigrate.length > 0) {
+          const payloadToInsert = guestGamesToMigrate.map((g) =>
+            sanitizeUserGamePayload({
+              id: g.id,
+              user_id: userId,
+              title: g.title,
+              cover_url: g.cover_url || null,
+              platforms: g.platforms || [],
+              release_year: g.release_year || null,
+              first_release_date: g.first_release_date ?? null,
+              genres: g.genres || [],
+              developers: g.developers || [],
+              status: g.status || 'notStarted',
+              is_owned: g.is_owned ?? true,
+              is_backlog: g.is_backlog ?? false,
+              rating: g.rating || null,
+              igdb_rating: g.igdb_rating || null,
+              igdb_id: g.igdb_id ?? null,
+              estimated_hours: g.estimated_hours || null,
+              notes: g.notes || '',
+              todos: g.todos || [],
+              completed_year: g.completed_year,
+              completed_date: g.completed_date,
+              story_progress: g.story_progress,
+            })
+          );
+
+          const { data: insertedRows, error: insertError } = await supabase
+            .from('user_games')
+            .insert(payloadToInsert)
+            .select();
+
+          if (!insertError && insertedRows) {
+            const mappedInserted = insertedRows.map(mapSupabaseGame);
+            setGames((prev) => {
+              const insertedById = new Map(mappedInserted.map((m) => [m.id, m]));
+              const next = prev.map((item) => insertedById.get(item.id) || item);
+              for (const m of mappedInserted) {
+                if (!next.some((item) => item.id === m.id)) {
+                  next.unshift(m);
+                }
+              }
+              if (typeof window !== 'undefined') {
+                localStorage.setItem('gameshelf_local_games', JSON.stringify(next));
+              }
+              return next;
+            });
+          }
+        }
       }
     } catch (err) {
       console.error('Error merging guest games during pairing:', err);
+    } finally {
+      isMergingGuestGamesRef.current = false;
     }
 
     setPairedUserId(userId);
+    await fetchRemoteProfile(userId);
   };
 
   const handleAddFromDiscover = handleAddGameToLibraryOrWishlist;
@@ -1936,8 +2148,8 @@ export default function HomePage() {
           <CollectionsView
             collections={collections}
             games={games}
-            onCreateCollection={(col) => setCollections((prev) => [col, ...prev])}
-            onDeleteCollection={(id) => setCollections((prev) => prev.filter((c) => c.id !== id))}
+            onCreateCollection={handleCollectionCreated}
+            onDeleteCollection={handleCollectionDeleted}
             onSelectGame={setSelectedGame}
           />
         ) : viewMode === 'stats' ? (
@@ -2233,8 +2445,8 @@ export default function HomePage() {
         onClose={() => setIsCollectionsModalOpen(false)}
         collections={collections}
         games={games}
-        onCreateCollection={(col) => setCollections((prev) => [col, ...prev])}
-        onDeleteCollection={(id) => setCollections((prev) => prev.filter((c) => c.id !== id))}
+        onCreateCollection={handleCollectionCreated}
+        onDeleteCollection={handleCollectionDeleted}
         selectedCollectionId={selectedCollectionId}
         onSelectCollection={setSelectedCollectionId}
       />

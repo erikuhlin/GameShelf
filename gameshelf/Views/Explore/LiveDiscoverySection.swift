@@ -36,6 +36,8 @@ struct LiveDiscoverySection: View {
 
     var refreshTrigger: UUID = UUID()
     var mode: DiscoveryDisplayMode = .all
+    var onDismissedRecommendation: ((DismissedHomeEntry) -> Void)? = nil
+    var onOpenHiddenTitles: (() -> Void)? = nil
 
     private var curatedRecommendations: [CuratedRecommendation] {
         forYouEngine.homeCuratedRecommendations
@@ -128,69 +130,157 @@ struct LiveDiscoverySection: View {
 
     @ViewBuilder
     private var forYouSubSection: some View {
-        if !curatedRecommendations.isEmpty || isLoadingRecommended {
-            VStack(alignment: .leading, spacing: 10) {
-                if mode != .forYouOnly {
-                    HStack {
-                        HStack(spacing: 6) {
-                            Image(systemName: "sparkles")
-                                .foregroundStyle(Color.ds.brandRed)
-                            Text("För dig")
-                                .font(.title3.bold())
-                                .foregroundStyle(.primary)
-                        }
-
-                        Spacer()
-
-                        NavigationLink(destination: ForYouHubView()) {
-                            HStack(spacing: 4) {
-                                Text("Öppna För dig")
-                                Image(systemName: "chevron.right")
-                            }
-                            .font(.caption.bold())
+        VStack(alignment: .leading, spacing: 10) {
+            if mode != .forYouOnly {
+                HStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
                             .foregroundStyle(Color.ds.brandRed)
+                        Text("För dig")
+                            .font(.title3.bold())
+                            .foregroundStyle(.primary)
+                    }
+
+                    Spacer()
+
+                    NavigationLink(destination: ForYouHubView()) {
+                        HStack(spacing: 4) {
+                            Text("Öppna För dig")
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.caption.bold())
+                        .foregroundStyle(Color.ds.brandRed)
+                    }
+                }
+            }
+
+            // Kompakt statusrad för veckovis rotation + manuell Förnya-knapp
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(forYouEngine.homeFreshnessSubtitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.textSecondary)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task {
+                        await forYouEngine.loadHomeCuratedRecommendations(
+                            games: store.games,
+                            profile: profile,
+                            forceReload: true,
+                            advanceRotation: true
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isLoadingRecommended {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Color.textPrimary)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        Text("Förnya")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.neutralSurface, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoadingRecommended)
+            }
+
+            if isLoadingRecommended && curatedRecommendations.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 0) {
+                                RoundedRectangle(cornerRadius: 0)
+                                    .fill(Color(hex: "#2C2C2E"))
+                                    .frame(width: 136, height: 176)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .fill(Color.white.opacity(0.08))
+                                        .frame(width: 96, height: 12)
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .fill(Color.white.opacity(0.05))
+                                        .frame(width: 64, height: 10)
+                                }
+                                .padding(10)
+                                .frame(width: 136, height: 108, alignment: .topLeading)
+                                .background(Color.neutralSurface)
+                            }
+                            .frame(width: 136, height: 284)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
                     }
                 }
+            } else if curatedRecommendations.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.title2)
+                        .foregroundStyle(Color.textSecondary)
+                    Text("Inga rekommendationer att visa just nu")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Color.textPrimary)
+                    Text("Tryck på Förnya för att hämta en ny omgång spel anpassade efter dina plattformar.")
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+                .padding(.horizontal, 16)
+                .background(Color.neutralSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                horizontalCuratedList(items: curatedRecommendations)
+                    .opacity(isLoadingRecommended ? 0.55 : 1.0)
+                    .animation(.easeInOut(duration: 0.2), value: isLoadingRecommended)
 
-                if isLoadingRecommended {
-                    ProgressView()
-                        .padding(.vertical, 20)
-                } else {
-                    horizontalCuratedList(items: curatedRecommendations)
+                if mode != .forYouOnly {
+                    NavigationLink(destination: ForYouHubView()) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "safari.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.ds.brandRed)
+                                .padding(8)
+                                .background(Color.ds.brandRed.opacity(0.12), in: Circle())
 
-                    if mode != .forYouOnly {
-                        NavigationLink(destination: ForYouHubView()) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "safari.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(Color.ds.brandRed)
-                                    .padding(8)
-                                    .background(Color.ds.brandRed.opacity(0.12), in: Circle())
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Personlig spelupptäckt & Spelminnen")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.primary)
-                                    Text("Hitta nya favoriter med Spelkompassen eller återupptäck klassiker du glömt.")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-
-                                Spacer()
-
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.bold())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Personlig spelupptäckt & Spelminnen")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.primary)
+                                Text("Hitta nya favoriter med Spelkompassen eller återupptäck klassiker du glömt.")
+                                    .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            .padding(10)
-                            .background(Color.neutralSurface)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                            Spacer()
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.top, 4)
+                        .padding(10)
+                        .background(Color.neutralSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
                 }
             }
         }
@@ -465,20 +555,104 @@ struct LiveDiscoverySection: View {
         return resolved.first ?? available.first
     }
 
+    private func dismissCurated(_ game: IGDBGame) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let entry = withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            forYouEngine.dismissRecommendation(game: game, profile: profile)
+        }
+        if let entry {
+            onDismissedRecommendation?(entry)
+        }
+    }
+
+    private func addToWishlist(_ game: IGDBGame) {
+        guard !store.games.contains(where: { $0.igdbID == game.id }) else { return }
+        let newGame = Game(
+            title: game.name,
+            platforms: PlatformMatcher.resolvePlatforms(availableIGDBPlatforms: game.platforms?.map(\.name) ?? []),
+            releaseYear: game.releaseYear ?? 0,
+            genres: game.genres?.map(\.name) ?? [],
+            developers: game.developerName.map { [$0] } ?? [],
+            status: .notStarted,
+            rating: 0,
+            igdbRating: game.totalRating.map { $0 / 10 },
+            coverURL: game.coverURL,
+            igdbID: game.id,
+            firstReleaseDate: game.firstReleaseDate,
+            isOwned: false
+        )
+        store.add(newGame)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     private func horizontalCuratedList(items: [CuratedRecommendation]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
                 ForEach(items) { item in
                     let game = item.game
-                    NavigationLink(destination: GameDetailView(igdbID: game.id)) {
-                        GameCard(
-                            igdbGame: game,
-                            metric: game.totalRating.map { .rating($0 / 10.0) } ?? (game.hypes.map { .hype($0) }),
-                            width: 136,
-                            coverHeight: 176
-                        )
+                    let isInLibrary = store.games.contains { $0.igdbID == game.id }
+
+                    ZStack(alignment: .topTrailing) {
+                        NavigationLink(destination: GameDetailView(igdbID: game.id)) {
+                            GameCard(
+                                igdbGame: game,
+                                metric: game.totalRating.map { .rating($0 / 10.0) } ?? (game.hypes.map { .hype($0) }),
+                                reason: item.matchedReason,
+                                width: 136,
+                                coverHeight: 176
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                dismissCurated(game)
+                            } label: {
+                                Label("Inte intresserad", systemImage: "eye.slash")
+                            }
+
+                            if !isInLibrary {
+                                Button {
+                                    addToWishlist(game)
+                                } label: {
+                                    Label("Lägg till i önskelista", systemImage: "heart")
+                                }
+                            }
+
+                            if let onOpenHiddenTitles {
+                                Divider()
+                                Button {
+                                    onOpenHiddenTitles()
+                                } label: {
+                                    Label("Hantera dolda titlar", systemImage: "eye.slash.circle")
+                                }
+                            }
+                        }
+
+                        // Diskret snabbknapp som syskon till NavigationLink
+                        Button {
+                            dismissCurated(game)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .frame(width: 24, height: 24)
+                                .background(Color.black.opacity(0.60), in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                        .padding(.top, 2)
+                        .padding(.trailing, 2)
+                        .accessibilityLabel("Inte intresserad av \(game.name)")
                     }
-                    .buttonStyle(.plain)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 0.96)),
+                        removal: .opacity.combined(with: .scale(scale: 0.88))
+                    ))
                 }
             }
             .padding(.bottom, 2)

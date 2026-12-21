@@ -37,7 +37,7 @@ struct gameshelfTests {
         #expect(try decoder.decode(PlayStatus.self, from: Data("\"Avbrutet\"".utf8)) == .abandoned)
         #expect(try decoder.decode(PlayStatus.self, from: Data("\"abandoned\"".utf8)) == .abandoned)
         #expect(try decoder.decode(PlayStatus.self, from: Data("\"Avslutat\"".utf8)) == .abandoned)
-        #expect(try decoder.decode(PlayStatus.self, from: Data("\"Slutat spela\"".utf8)) == .completed)
+        #expect(try decoder.decode(PlayStatus.self, from: Data("\"Slutat spela\"".utf8)) == .abandoned)
         #expect(try decoder.decode(PlayStatus.self, from: Data("\"Önskelista\"".utf8)) == .notStarted)
         #expect(try decoder.decode(PlayStatus.self, from: Data("\"wishlist\"".utf8)) == .notStarted)
     }
@@ -82,11 +82,11 @@ struct gameshelfTests {
         let multi: [GamePlayType] = [.multiplayer]
         let ongoing: [GamePlayType] = [.ongoing]
 
-        #expect(PlayStatus.notStarted.title(for: single) == "Inte påbörjat")
+        #expect(PlayStatus.notStarted.title(for: single) == "Backlog")
         #expect(PlayStatus.playing.title(for: single) == "Spelar nu")
         #expect(PlayStatus.paused.title(for: single) == "Pausat")
-        #expect(PlayStatus.completed.title(for: single) == "Genomspelat")
-        #expect(PlayStatus.abandoned.title(for: single) == "Avslutat")
+        #expect(PlayStatus.completed.title(for: single) == "Klarat")
+        #expect(PlayStatus.abandoned.title(for: single) == "Slutat")
 
         #expect(PlayStatus.notStarted.title(for: multi) == "Inte spelat")
         #expect(PlayStatus.playing.title(for: multi) == "Aktiv")
@@ -100,7 +100,7 @@ struct gameshelfTests {
 
         #expect(PlayStatus.playing.icon(for: single) == "play.fill")
         #expect(PlayStatus.playing.icon(for: multi) == "circle.fill")
-        #expect(PlayStatus.abandoned.icon(for: single) == "xmark.circle.fill")
+        #expect(PlayStatus.abandoned.icon(for: single) == "flag.checkered")
     }
 
     @Test func playTypeInference() {
@@ -159,7 +159,7 @@ struct gameshelfTests {
         """
         let game = try JSONDecoder().decode(Game.self, from: Data(json.utf8))
         #expect(game.status == .playing)
-        #expect(game.igdbRating == 4.5)
+        #expect(game.igdbRating == 9.0)
         #expect(game.isOwned == true)
     }
 
@@ -540,6 +540,283 @@ struct gameshelfTests {
         let progressInfo = GamingGoalEngine.calculateProgress(for: gameWithPercent)
         #expect(progressInfo.hasTasks == false)
         #expect(progressInfo.percentage == 68)
+    }
+
+    // MARK: - För dig: Genre mapping, Rankning, Dolda titlar & Veckovis rotation
+
+    @Test func forYouGenreMapperMapsSwedishAndProfileGenres() {
+        #expect(ForYouGenreMapper.toIGDBGenres("Skräck") == ["Horror"])
+        #expect(ForYouGenreMapper.toIGDBGenres("Survival Horror") == ["Horror"])
+        #expect(ForYouGenreMapper.toIGDBGenres("Äventyr") == ["Adventure"])
+        #expect(ForYouGenreMapper.toIGDBGenres("RPG") == ["Role-playing (RPG)"])
+        #expect(ForYouGenreMapper.toIGDBGenres("Action-RPG") == ["Role-playing (RPG)"])
+        #expect(ForYouGenreMapper.toIGDBGenres("Skjutspel") == ["Shooter"])
+        #expect(ForYouGenreMapper.toIGDBGenres("Plattform") == ["Platform"])
+        #expect(ForYouGenreMapper.swedishDisplayName(for: "Role-playing (RPG)") == "RPG")
+        #expect(ForYouGenreMapper.swedishDisplayName(for: "Horror") == "Skräck")
+    }
+
+    @Test func forYouRankerFiltersLibraryDismissedQualityAndPlatform() {
+        let baseContext = ForYouRankingContext(
+            currentYear: 2026,
+            hasModernPlatform: true,
+            libraryIDs: [10],
+            libraryTitles: ["owned game"],
+            libraryCanonicalTitles: ["owned game"],
+            dismissedIDs: [20],
+            dismissedCanonicalTitles: ["hidden saga"],
+            genreAffinity: ["Role-playing (RPG)": 5.0, "Adventure": 3.0],
+            developerAffinity: [:],
+            spelDNAGenres: ["Role-playing (RPG)"],
+            moodGenres: [],
+            activeMoodShortTitle: nil,
+            recentlyShownIDs: [],
+            rotationEpoch: 0
+        )
+
+        func makeCandidate(
+            id: Int,
+            name: String,
+            year: Int? = 2024,
+            rating: Double? = 85,
+            count: Int? = 120,
+            isDLC: Bool = false,
+            isUnreleased: Bool = false,
+            hasCover: Bool = true,
+            playable: Bool = true
+        ) -> ForYouCandidateInput {
+            ForYouCandidateInput(
+                id: id,
+                name: name,
+                canonicalTitle: IGDBGame.canonicalBaseTitle(name),
+                releaseYear: year,
+                isUnreleased: isUnreleased,
+                isDLCOrBundle: isDLC,
+                hasCover: hasCover,
+                genres: ["Role-playing (RPG)"],
+                themes: [],
+                developer: "Studio A",
+                totalRating: rating,
+                totalRatingCount: count,
+                franchiseKey: nil,
+                isPlayableOnUserPlatforms: playable,
+                similarMatches: [],
+                matchedMoodLabel: nil
+            )
+        }
+
+        let candidates: [ForYouCandidateInput] = [
+            makeCandidate(id: 1, name: "Valid Modern Gem", year: 2024, rating: 88, count: 200),
+            makeCandidate(id: 10, name: "Already Owned"),
+            makeCandidate(id: 20, name: "Dismissed Direct"),
+            makeCandidate(id: 21, name: "Hidden Saga: Deluxe Edition"),
+            makeCandidate(id: 30, name: "DLC Pack", isDLC: true),
+            makeCandidate(id: 31, name: "Future Game", isUnreleased: true),
+            makeCandidate(id: 32, name: "No Cover", hasCover: false),
+            makeCandidate(id: 33, name: "Wrong Platform", playable: false),
+            makeCandidate(id: 34, name: "Low Rating Modern", year: 2023, rating: 70, count: 100),
+            makeCandidate(id: 35, name: "Low Vote Modern", year: 2023, rating: 90, count: 8),
+            makeCandidate(id: 36, name: "Low Rating Classic", year: 2018, rating: 78, count: 200),
+            makeCandidate(id: 37, name: "Low Vote Classic", year: 2018, rating: 88, count: 25),
+            makeCandidate(id: 38, name: "Too Old Game", year: 2013, rating: 95, count: 500),
+            makeCandidate(id: 39, name: "Great Modern Classic", year: 2018, rating: 89, count: 400)
+        ]
+
+        let result = ForYouRecommendationRanker.rank(candidates: candidates, context: baseContext)
+        let allIDs = Set((result.visible + result.reserve).map(\.id))
+        #expect(allIDs == Set([1, 39]))
+        #expect(result.visible.first?.id == 1)
+    }
+
+    @Test func forYouRankerLimitsClassicsAndFranchisesAndAppliesRotationPenalty() {
+        var candidates: [ForYouCandidateInput] = []
+
+        // 8 moderna klassiker (2016–2019) med högt betyg
+        for i in 1...8 {
+            candidates.append(ForYouCandidateInput(
+                id: 100 + i,
+                name: "Classic \(i)",
+                canonicalTitle: "classic \(i)",
+                releaseYear: 2018,
+                isUnreleased: false,
+                isDLCOrBundle: false,
+                hasCover: true,
+                genres: ["Action"],
+                themes: [],
+                developer: nil,
+                totalRating: 92,
+                totalRatingCount: 500,
+                franchiseKey: "classic_fran_\(i)",
+                isPlayableOnUserPlatforms: true,
+                similarMatches: [],
+                matchedMoodLabel: nil
+            ))
+        }
+
+        // 2 spel ur samma franchise (moderna)
+        for i in 1...2 {
+            candidates.append(ForYouCandidateInput(
+                id: 200 + i,
+                name: "Franchise Entry \(i)",
+                canonicalTitle: "franchise entry \(i)",
+                releaseYear: 2024,
+                isUnreleased: false,
+                isDLCOrBundle: false,
+                hasCover: true,
+                genres: ["Action"],
+                themes: [],
+                developer: "Top Studio",
+                totalRating: 90,
+                totalRatingCount: 300,
+                franchiseKey: "shared_franchise",
+                isPlayableOnUserPlatforms: true,
+                similarMatches: [
+                    SimilarMatchRef(referenceTitle: "Fav Game", badgePrefix: "Favorit", weight: 2.0, referenceGenres: ["Action"])
+                ],
+                matchedMoodLabel: nil
+            ))
+        }
+
+        // 15 moderna spel (olika franchises)
+        for i in 1...15 {
+            candidates.append(ForYouCandidateInput(
+                id: 300 + i,
+                name: "Modern \(i)",
+                canonicalTitle: "modern \(i)",
+                releaseYear: 2023,
+                isUnreleased: false,
+                isDLCOrBundle: false,
+                hasCover: true,
+                genres: ["Action"],
+                themes: [],
+                developer: nil,
+                totalRating: 82,
+                totalRatingCount: 200,
+                franchiseKey: "modern_fran_\(i)",
+                isPlayableOnUserPlatforms: true,
+                similarMatches: [],
+                matchedMoodLabel: nil
+            ))
+        }
+
+        let context = ForYouRankingContext(
+            currentYear: 2026,
+            hasModernPlatform: true,
+            libraryIDs: [],
+            libraryTitles: [],
+            libraryCanonicalTitles: [],
+            dismissedIDs: [],
+            dismissedCanonicalTitles: [],
+            genreAffinity: ["Action": 5.0],
+            developerAffinity: ["Top Studio": 2.0],
+            spelDNAGenres: [],
+            moodGenres: [],
+            activeMoodShortTitle: nil,
+            recentlyShownIDs: [],
+            rotationEpoch: 1,
+            visibleLimit: 16,
+            reserveLimit: 40,
+            maxModernClassicsInVisible: 5
+        )
+
+        let firstRun = ForYouRecommendationRanker.rank(candidates: candidates, context: context)
+        #expect(firstRun.visible.count == 16)
+
+        let classicCount = firstRun.visible.filter { (101...108).contains($0.id) }.count
+        #expect(classicCount <= 5)
+
+        let sharedFranchiseCount = firstRun.visible.filter { $0.id == 201 || $0.id == 202 }.count
+        #expect(sharedFranchiseCount == 1)
+
+        // Rotationsstraff ska trycka ner tidigare visade titlar till förmån för nya
+        let rotatedContext = ForYouRankingContext(
+            currentYear: 2026,
+            hasModernPlatform: true,
+            libraryIDs: [],
+            libraryTitles: [],
+            libraryCanonicalTitles: [],
+            dismissedIDs: [],
+            dismissedCanonicalTitles: [],
+            genreAffinity: ["Action": 5.0],
+            developerAffinity: ["Top Studio": 2.0],
+            spelDNAGenres: [],
+            moodGenres: [],
+            activeMoodShortTitle: nil,
+            recentlyShownIDs: Set(firstRun.visible.map(\.id)),
+            rotationEpoch: 2,
+            visibleLimit: 16,
+            reserveLimit: 40,
+            maxModernClassicsInVisible: 5
+        )
+
+        let secondRun = ForYouRecommendationRanker.rank(candidates: candidates, context: rotatedContext)
+        let firstSet = Set(firstRun.visible.map(\.id))
+        let secondSet = Set(secondRun.visible.map(\.id))
+        #expect(firstSet != secondSet)
+        // Alla ovisade kandidater från reservpoolen ska ta plats före tidigare visade
+        let newlyShown = secondSet.subtracting(firstSet)
+        #expect(newlyShown.count >= 8)
+    }
+
+    @Test func forYouWeeklyRefreshPolicy() {
+        let now = Date()
+        let sixDaysAgo = now.addingTimeInterval(-(6 * 24 * 3600))
+        let sevenDaysAgo = now.addingTimeInterval(-(7 * 24 * 3600 + 5))
+
+        // Inom 7 dagar med samma plattform och full lista -> ingen refresh
+        #expect(ForYouRecommendationRanker.shouldRefresh(
+            lastUpdatedAt: sixDaysAgo,
+            now: now,
+            visibleCount: 16,
+            cachedPlatforms: ["PlayStation 5"],
+            currentPlatforms: ["PlayStation 5"],
+            cachedLibraryCount: 20,
+            currentLibraryCount: 21
+        ) == false)
+
+        // 7 dagar har gått -> refresh
+        #expect(ForYouRecommendationRanker.shouldRefresh(
+            lastUpdatedAt: sevenDaysAgo,
+            now: now,
+            visibleCount: 16,
+            cachedPlatforms: ["PlayStation 5"],
+            currentPlatforms: ["PlayStation 5"],
+            cachedLibraryCount: 20,
+            currentLibraryCount: 20
+        ) == true)
+
+        // Plattformsbyte -> refresh
+        #expect(ForYouRecommendationRanker.shouldRefresh(
+            lastUpdatedAt: sixDaysAgo,
+            now: now,
+            visibleCount: 16,
+            cachedPlatforms: ["PlayStation 5"],
+            currentPlatforms: ["PC / Windows"],
+            cachedLibraryCount: 20,
+            currentLibraryCount: 20
+        ) == true)
+
+        // Färre än 8 kort kvar -> refresh
+        #expect(ForYouRecommendationRanker.shouldRefresh(
+            lastUpdatedAt: sixDaysAgo,
+            now: now,
+            visibleCount: 7,
+            cachedPlatforms: ["PlayStation 5"],
+            currentPlatforms: ["PlayStation 5"],
+            cachedLibraryCount: 20,
+            currentLibraryCount: 20
+        ) == true)
+
+        // Saknad cache -> refresh
+        #expect(ForYouRecommendationRanker.shouldRefresh(
+            lastUpdatedAt: nil,
+            now: now,
+            visibleCount: 0,
+            cachedPlatforms: [],
+            currentPlatforms: ["PlayStation 5"],
+            cachedLibraryCount: 0,
+            currentLibraryCount: 20
+        ) == true)
     }
 }
 

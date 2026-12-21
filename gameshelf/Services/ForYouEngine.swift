@@ -166,10 +166,13 @@ struct ForYouFingerprint: Sendable {
     let ownedIGDBIDs: Set<Int>
     let ownedTitles: Set<String>
     let ownedCanonicalTitles: Set<String>
+    let dismissedIGDBIDs: Set<Int>
+    let dismissedCanonicalTitles: Set<String>
 
     nonisolated func isAlreadyInLibraryOrEdition(_ game: IGDBGame, seenCanonicalTitles: Set<String> = []) -> Bool {
         if game.isDLC || game.isSpecialEditionOrBundle { return true }
         if ownedIGDBIDs.contains(game.id) { return true }
+        if dismissedIGDBIDs.contains(game.id) { return true }
         if let parent = game.parentGame, ownedIGDBIDs.contains(parent) { return true }
         if let vParent = game.versionParent, ownedIGDBIDs.contains(vParent) { return true }
 
@@ -177,7 +180,11 @@ struct ForYouFingerprint: Sendable {
         if ownedTitles.contains(lower) { return true }
 
         let canonical = IGDBGame.canonicalBaseTitle(game.name)
-        if !canonical.isEmpty && (ownedCanonicalTitles.contains(canonical) || seenCanonicalTitles.contains(canonical)) {
+        if !canonical.isEmpty && (
+            ownedCanonicalTitles.contains(canonical) ||
+            dismissedCanonicalTitles.contains(canonical) ||
+            seenCanonicalTitles.contains(canonical)
+        ) {
             return true
         }
         return false
@@ -188,6 +195,122 @@ struct CuratedRecommendation: Identifiable, Sendable {
     var id: Int { game.id }
     let game: IGDBGame
     let matchedReason: String
+}
+
+struct DismissedHomeEntry: Equatable {
+    let recommendation: CuratedRecommendation
+    let originalIndex: Int
+    let backfilledID: Int?
+
+    static func == (lhs: DismissedHomeEntry, rhs: DismissedHomeEntry) -> Bool {
+        lhs.recommendation.game.id == rhs.recommendation.game.id &&
+        lhs.recommendation.matchedReason == rhs.recommendation.matchedReason &&
+        lhs.originalIndex == rhs.originalIndex &&
+        lhs.backfilledID == rhs.backfilledID
+    }
+}
+
+nonisolated struct CachedForYouPlatform: Codable, Equatable, Sendable {
+    let id: Int
+    let name: String
+}
+
+nonisolated struct CachedForYouGame: Codable, Equatable, Sendable {
+    let id: Int
+    let name: String
+    let summary: String?
+    let firstReleaseDate: Int?
+    let coverImageID: String?
+    let platforms: [CachedForYouPlatform]
+    let genres: [String]
+    let themes: [String]
+    let developerName: String?
+    let totalRating: Double?
+    let totalRatingCount: Int?
+    let hypes: Int?
+    let collectionID: Int?
+    let collectionName: String?
+    let franchiseID: Int?
+    let franchiseName: String?
+    let category: Int?
+    let gameType: Int?
+    let parentGame: Int?
+    let versionParent: Int?
+
+    init(from game: IGDBGame) {
+        self.id = game.id
+        self.name = game.name
+        self.summary = game.summary
+        self.firstReleaseDate = game.firstReleaseDate
+        self.coverImageID = game.cover?.imageId
+        self.platforms = game.platforms?.map { CachedForYouPlatform(id: $0.id, name: $0.name) } ?? []
+        self.genres = game.genres?.map(\.name) ?? []
+        self.themes = game.themes?.map(\.name) ?? []
+        self.developerName = game.involvedCompanies?.first(where: { $0.developer == true })?.company?.name
+        self.totalRating = game.totalRating
+        self.totalRatingCount = game.totalRatingCount
+        self.hypes = game.hypes
+        self.collectionID = game.collection?.id
+        self.collectionName = game.collection?.name
+        self.franchiseID = game.franchises?.first?.id
+        self.franchiseName = game.franchises?.first?.name
+        self.category = game.category
+        self.gameType = game.gameType
+        self.parentGame = game.parentGame
+        self.versionParent = game.versionParent
+    }
+
+    func toIGDBGame() -> IGDBGame {
+        let cover = coverImageID.map { IGDBImage(id: 0, imageId: $0) }
+        let igdbPlatforms = platforms.isEmpty ? nil : platforms.map { IGDBPlatform(id: $0.id, name: $0.name) }
+        let igdbGenres = genres.isEmpty ? nil : genres.enumerated().map { IGDBGenre(id: $0.offset, name: $0.element) }
+        let igdbThemes = themes.isEmpty ? nil : themes.enumerated().map { IGDBNamedItem(id: $0.offset, name: $0.element) }
+        let companies: [IGDBInvolvedCompany]? = developerName.map {
+            [IGDBInvolvedCompany(company: IGDBNamedItem(id: 0, name: $0), developer: true, publisher: false)]
+        }
+        let col: IGDBCollection? = (collectionID != nil || collectionName != nil)
+            ? IGDBCollection(id: collectionID ?? 0, name: collectionName, games: nil)
+            : nil
+        let frans: [IGDBFranchise]? = (franchiseID != nil || franchiseName != nil)
+            ? [IGDBFranchise(id: franchiseID ?? 0, name: franchiseName, games: nil)]
+            : nil
+
+        return IGDBGame(
+            id: id,
+            name: name,
+            summary: summary,
+            firstReleaseDate: firstReleaseDate,
+            cover: cover,
+            platforms: igdbPlatforms,
+            genres: igdbGenres,
+            totalRating: totalRating,
+            involvedCompanies: companies,
+            collection: col,
+            themes: igdbThemes,
+            totalRatingCount: totalRatingCount,
+            category: category,
+            gameType: gameType,
+            parentGame: parentGame,
+            versionParent: versionParent,
+            hypes: hypes,
+            franchises: frans
+        )
+    }
+}
+
+nonisolated struct CachedCuratedRecommendation: Codable, Equatable, Sendable {
+    let game: CachedForYouGame
+    let matchedReason: String
+}
+
+nonisolated struct HomeForYouCachePayload: Codable, Equatable, Sendable {
+    let visible: [CachedCuratedRecommendation]
+    let reserve: [CachedCuratedRecommendation]
+    let lastUpdatedAt: Date
+    let rotationEpoch: Int
+    let recentlyShownIDs: [Int]
+    let platforms: [String]
+    let libraryCount: Int
 }
 
 // MARK: - ForYouEngine
@@ -203,12 +326,47 @@ final class ForYouEngine: ObservableObject {
     @Published var isLoadingCompass = false
     @Published var fingerprint: ForYouFingerprint? = nil
 
-    // Cache för För dig (Startsida / LiveDiscoverySection) med 24h giltighetstid
+    // Persisterad veckocache för För dig (Startsida / LiveDiscoverySection)
     @Published var homeCuratedRecommendations: [CuratedRecommendation] = []
     @Published var isLoadingHomeRecommendations = false
-    private var lastHomeFetched: Date? = nil
+    @Published var lastHomeUpdatedAt: Date? = nil
+    private var homeReserveRecommendations: [CuratedRecommendation] = []
+    private var homeRotationEpoch: Int = 0
+    private var recentlyShownHomeIDs: [Int] = []
     private var lastHomeGameCount: Int = 0
     private var lastHomePlatforms: Set<String> = []
+    private var cachedHomeProfileID: UUID? = nil
+
+    var homeNextAutoRefreshDate: Date? {
+        lastHomeUpdatedAt?.addingTimeInterval(ForYouRecommendationRanker.weeklyRefreshInterval)
+    }
+
+    var homeFreshnessSubtitle: String {
+        guard let last = lastHomeUpdatedAt else {
+            return "Uppdateras varje vecka"
+        }
+        let now = Date()
+        let elapsed = max(0, now.timeIntervalSince(last))
+        let updatedDays = Int(elapsed / 86_400)
+        let updatedText: String
+        if updatedDays == 0 {
+            updatedText = "Uppdaterad idag"
+        } else if updatedDays == 1 {
+            updatedText = "Uppdaterad igår"
+        } else {
+            updatedText = "Uppdaterad för \(updatedDays) d sedan"
+        }
+
+        let remaining = max(0, ForYouRecommendationRanker.weeklyRefreshInterval - elapsed)
+        let daysLeft = Int(ceil(remaining / 86_400))
+        if remaining <= 0 {
+            return "\(updatedText) • Uppdateras snart"
+        } else if daysLeft <= 1 {
+            return "\(updatedText) • Ny mix imorgon"
+        } else {
+            return "\(updatedText) • Ny mix om \(daysLeft) d"
+        }
+    }
 
     // Interaktiva valbara alternativ för första sidan
     @Published var selectedReferenceGame1: Game? = nil
@@ -335,7 +493,9 @@ final class ForYouEngine: ObservableObject {
             spelDNA: spelDNA,
             ownedIGDBIDs: ownedIGDBIDs,
             ownedTitles: ownedTitles,
-            ownedCanonicalTitles: ownedCanonicalTitles
+            ownedCanonicalTitles: ownedCanonicalTitles,
+            dismissedIGDBIDs: profile.dismissedRecommendationIDSet,
+            dismissedCanonicalTitles: profile.dismissedRecommendationCanonicalTitles
         )
         self.fingerprint = fp
         return fp
@@ -746,30 +906,327 @@ final class ForYouEngine: ObservableObject {
         return "sparkles"
     }
 
-    // MARK: - 4b. Startsida: Kurerade rekommendationer för 'För dig' med 24h cache (fokus nyare spel & användarens konsoler)
+    // MARK: - 4b. Startsida: Kurerade rekommendationer för 'För dig' med persistent veckocache, batchad hämtning & rotation
+    private func homeCacheKey(for profileID: UUID) -> String {
+        "forYou.homeCache.v2_\(profileID.uuidString)"
+    }
+
+    private func hydrateHomeCacheIfNeeded(for profileID: UUID) {
+        if cachedHomeProfileID != profileID {
+            cachedHomeProfileID = profileID
+            homeCuratedRecommendations = []
+            homeReserveRecommendations = []
+            lastHomeUpdatedAt = nil
+            homeRotationEpoch = 0
+            recentlyShownHomeIDs = []
+            lastHomeGameCount = 0
+            lastHomePlatforms = []
+        }
+        guard homeCuratedRecommendations.isEmpty && lastHomeUpdatedAt == nil else { return }
+        guard let data = UserDefaults.standard.data(forKey: homeCacheKey(for: profileID)),
+              let payload = try? JSONDecoder().decode(HomeForYouCachePayload.self, from: data) else {
+            return
+        }
+        self.homeCuratedRecommendations = payload.visible.map {
+            CuratedRecommendation(game: $0.game.toIGDBGame(), matchedReason: $0.matchedReason)
+        }
+        self.homeReserveRecommendations = payload.reserve.map {
+            CuratedRecommendation(game: $0.game.toIGDBGame(), matchedReason: $0.matchedReason)
+        }
+        self.lastHomeUpdatedAt = payload.lastUpdatedAt
+        self.homeRotationEpoch = payload.rotationEpoch
+        self.recentlyShownHomeIDs = payload.recentlyShownIDs
+        self.lastHomePlatforms = Set(payload.platforms)
+        self.lastHomeGameCount = payload.libraryCount
+    }
+
+    private func persistHomeCache(for profileID: UUID) {
+        guard let lastUpdatedAt = lastHomeUpdatedAt else { return }
+        let payload = HomeForYouCachePayload(
+            visible: homeCuratedRecommendations.map {
+                CachedCuratedRecommendation(game: CachedForYouGame(from: $0.game), matchedReason: $0.matchedReason)
+            },
+            reserve: homeReserveRecommendations.map {
+                CachedCuratedRecommendation(game: CachedForYouGame(from: $0.game), matchedReason: $0.matchedReason)
+            },
+            lastUpdatedAt: lastUpdatedAt,
+            rotationEpoch: homeRotationEpoch,
+            recentlyShownIDs: recentlyShownHomeIDs,
+            platforms: Array(lastHomePlatforms).sorted(),
+            libraryCount: lastHomeGameCount
+        )
+        if let data = try? JSONEncoder().encode(payload) {
+            UserDefaults.standard.set(data, forKey: homeCacheKey(for: profileID))
+        }
+    }
+
+    private func isUnavailable(_ game: IGDBGame, libraryIDs: Set<Int>, libraryTitles: Set<String>, libraryCanonicals: Set<String>, dismissedIDs: Set<Int>, dismissedCanonicals: Set<String>) -> Bool {
+        if libraryIDs.contains(game.id) || dismissedIDs.contains(game.id) { return true }
+        if let parent = game.parentGame, libraryIDs.contains(parent) { return true }
+        if let vParent = game.versionParent, libraryIDs.contains(vParent) { return true }
+        let lower = game.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if libraryTitles.contains(lower) { return true }
+        let canonical = IGDBGame.canonicalBaseTitle(game.name)
+        if !canonical.isEmpty && (libraryCanonicals.contains(canonical) || dismissedCanonicals.contains(canonical)) {
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    private func pruneAndBackfill(games: [Game], profile: ProfileStore, targetCount: Int = 16) -> Bool {
+        let libraryIDs = Set(games.compactMap(\.igdbID))
+        let libraryTitles = Set(games.map { $0.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) })
+        let libraryCanonicals = Set(games.map { IGDBGame.canonicalBaseTitle($0.title) }.filter { !$0.isEmpty })
+        let dismissedIDs = profile.dismissedRecommendationIDSet
+        let dismissedCanonicals = profile.dismissedRecommendationCanonicalTitles
+
+        let beforeVisible = homeCuratedRecommendations.map(\.game.id)
+        let beforeReserve = homeReserveRecommendations.map(\.game.id)
+
+        var seenVisibleIDs = Set<Int>()
+        var seenVisibleCanonicals = Set<String>()
+        var filteredVisible: [CuratedRecommendation] = []
+        for item in homeCuratedRecommendations {
+            guard !isUnavailable(item.game, libraryIDs: libraryIDs, libraryTitles: libraryTitles, libraryCanonicals: libraryCanonicals, dismissedIDs: dismissedIDs, dismissedCanonicals: dismissedCanonicals) else {
+                continue
+            }
+            let canonical = IGDBGame.canonicalBaseTitle(item.game.name)
+            if seenVisibleIDs.contains(item.game.id) || (!canonical.isEmpty && seenVisibleCanonicals.contains(canonical)) {
+                continue
+            }
+            seenVisibleIDs.insert(item.game.id)
+            if !canonical.isEmpty { seenVisibleCanonicals.insert(canonical) }
+            filteredVisible.append(item)
+        }
+
+        var filteredReserve: [CuratedRecommendation] = []
+        for item in homeReserveRecommendations {
+            guard !isUnavailable(item.game, libraryIDs: libraryIDs, libraryTitles: libraryTitles, libraryCanonicals: libraryCanonicals, dismissedIDs: dismissedIDs, dismissedCanonicals: dismissedCanonicals) else {
+                continue
+            }
+            let canonical = IGDBGame.canonicalBaseTitle(item.game.name)
+            if seenVisibleIDs.contains(item.game.id) || (!canonical.isEmpty && seenVisibleCanonicals.contains(canonical)) {
+                continue
+            }
+            filteredReserve.append(item)
+        }
+
+        // Fyll på upp till targetCount från reservpoolen (prioritera unika franchises)
+        var usedFranchises = Set(filteredVisible.compactMap { franchiseKey(for: $0.game)?.lowercased() })
+        while filteredVisible.count < targetCount && !filteredReserve.isEmpty {
+            let pickIdx = filteredReserve.firstIndex { item in
+                guard let fk = franchiseKey(for: item.game)?.lowercased() else { return true }
+                return !usedFranchises.contains(fk)
+            } ?? 0
+            let next = filteredReserve.remove(at: pickIdx)
+            let canonical = IGDBGame.canonicalBaseTitle(next.game.name)
+            if !seenVisibleIDs.contains(next.game.id) && (canonical.isEmpty || !seenVisibleCanonicals.contains(canonical)) {
+                seenVisibleIDs.insert(next.game.id)
+                if !canonical.isEmpty { seenVisibleCanonicals.insert(canonical) }
+                if let fk = franchiseKey(for: next.game)?.lowercased() {
+                    usedFranchises.insert(fk)
+                }
+                filteredVisible.append(next)
+            }
+        }
+
+        let changed = (beforeVisible != filteredVisible.map(\.game.id)) || (beforeReserve != filteredReserve.map(\.game.id))
+        if changed {
+            homeCuratedRecommendations = filteredVisible
+            homeReserveRecommendations = filteredReserve
+        }
+        return changed
+    }
+
+    func pruneUnavailableHomeRecommendations(games: [Game], profile: ProfileStore) {
+        let profileID = ProfileManager.shared.activeProfileId
+        hydrateHomeCacheIfNeeded(for: profileID)
+        if pruneAndBackfill(games: games, profile: profile) {
+            persistHomeCache(for: profileID)
+        }
+    }
+
+    @discardableResult
+    func dismissRecommendation(game: IGDBGame, profile: ProfileStore) -> DismissedHomeEntry? {
+        let profileID = ProfileManager.shared.activeProfileId
+        hydrateHomeCacheIfNeeded(for: profileID)
+
+        let canonical = IGDBGame.canonicalBaseTitle(game.name)
+        var removedEntry: DismissedHomeEntry? = nil
+
+        if let idx = homeCuratedRecommendations.firstIndex(where: { $0.game.id == game.id }) {
+            let removed = homeCuratedRecommendations.remove(at: idx)
+            var backfilledID: Int? = nil
+
+            let usedFranchises = Set(homeCuratedRecommendations.compactMap { franchiseKey(for: $0.game)?.lowercased() })
+            if !homeReserveRecommendations.isEmpty {
+                let pickIdx = homeReserveRecommendations.firstIndex { item in
+                    let itemCanon = IGDBGame.canonicalBaseTitle(item.game.name)
+                    if item.game.id == game.id || (!canonical.isEmpty && itemCanon == canonical) {
+                        return false
+                    }
+                    guard let fk = franchiseKey(for: item.game)?.lowercased() else { return true }
+                    return !usedFranchises.contains(fk)
+                } ?? homeReserveRecommendations.firstIndex { item in
+                    let itemCanon = IGDBGame.canonicalBaseTitle(item.game.name)
+                    return item.game.id != game.id && (canonical.isEmpty || itemCanon != canonical)
+                }
+
+                if let pickIdx {
+                    let replacement = homeReserveRecommendations.remove(at: pickIdx)
+                    homeCuratedRecommendations.append(replacement)
+                    backfilledID = replacement.game.id
+                }
+            }
+            removedEntry = DismissedHomeEntry(
+                recommendation: removed,
+                originalIndex: idx,
+                backfilledID: backfilledID
+            )
+        }
+
+        // Ta bort från reservpoolen, Spel-DNA-sektioner, Spelkompassen & Nostalgi
+        homeReserveRecommendations.removeAll { item in
+            item.game.id == game.id || (!canonical.isEmpty && IGDBGame.canonicalBaseTitle(item.game.name) == canonical)
+        }
+        curatedSections = curatedSections.compactMap { section in
+            var copy = section
+            copy.games.removeAll { g in
+                g.id == game.id || (!canonical.isEmpty && IGDBGame.canonicalBaseTitle(g.name) == canonical)
+            }
+            return copy.games.isEmpty ? nil : copy
+        }
+        compassResults.removeAll { g in
+            g.id == game.id || (!canonical.isEmpty && IGDBGame.canonicalBaseTitle(g.name) == canonical)
+        }
+        nostalgiaItems.removeAll { item in
+            item.game.id == game.id || (!canonical.isEmpty && IGDBGame.canonicalBaseTitle(item.game.name) == canonical)
+        }
+
+        // Spara persistent i profilen (synkas via Supabase JSON)
+        profile.dismissRecommendation(
+            igdbID: game.id,
+            title: game.name,
+            coverImageID: game.cover?.imageId
+        )
+
+        persistHomeCache(for: profileID)
+        return removedEntry
+    }
+
+    func undoDismissRecommendation(_ entry: DismissedHomeEntry, profile: ProfileStore) {
+        let profileID = ProfileManager.shared.activeProfileId
+        hydrateHomeCacheIfNeeded(for: profileID)
+
+        profile.restoreDismissedRecommendation(igdbID: entry.recommendation.game.id)
+
+        if let backfilledID = entry.backfilledID,
+           let bfIdx = homeCuratedRecommendations.firstIndex(where: { $0.game.id == backfilledID }) {
+            let movedBack = homeCuratedRecommendations.remove(at: bfIdx)
+            if !homeReserveRecommendations.contains(where: { $0.game.id == movedBack.game.id }) {
+                homeReserveRecommendations.insert(movedBack, at: 0)
+            }
+        }
+
+        if !homeCuratedRecommendations.contains(where: { $0.game.id == entry.recommendation.game.id }) {
+            let safeIndex = min(max(0, entry.originalIndex), homeCuratedRecommendations.count)
+            homeCuratedRecommendations.insert(entry.recommendation, at: safeIndex)
+        }
+
+        persistHomeCache(for: profileID)
+    }
+
+    private func franchiseKey(for game: IGDBGame) -> String? {
+        if let colID = game.collection?.id, colID > 0 { return "col_\(colID)" }
+        if let colName = game.collection?.name, !colName.isEmpty { return "col_\(colName.lowercased())" }
+        if let franID = game.franchises?.first?.id, franID > 0 { return "fran_\(franID)" }
+        if let franName = game.franchises?.first?.name, !franName.isEmpty { return "fran_\(franName.lowercased())" }
+        return nil
+    }
+
+    private func moodQueryConfig(for mood: String, fallbackGenres: [String]) -> (genres: [String], shortTitle: String, minRating: Int, startYear: Int) {
+        let trimmed = mood.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.contains("utforska") {
+            return (["Adventure", "Role-playing (RPG)"], "Utforska", 75, 2015)
+        } else if lower.contains("mysigt") || lower.contains("avkopplande") {
+            return (["Puzzle", "Simulator", "Indie", "Adventure"], "Mysigt", 74, 2015)
+        } else if lower.contains("boss") || lower.contains("brutal") {
+            return (["Action", "Hack and slash/Beat 'em up", "Role-playing (RPG)"], "Utmaning", 76, 2015)
+        } else if lower.contains("story") || lower.contains("lore") {
+            return (["Role-playing (RPG)", "Adventure"], "Story", 78, 2015)
+        } else if lower.contains("action") || lower.contains("tempo") || lower.contains("snabb") {
+            return (["Action", "Shooter", "Fighting"], "Action", 75, 2016)
+        } else if lower.contains("taktik") || lower.contains("hjärngympa") {
+            return (["Strategy", "Tactical", "Puzzle"], "Taktik", 75, 2015)
+        } else if lower.contains("nostalgi") || lower.contains("retro") {
+            return (["Platform", "Arcade", "Adventure"], "Nostalgi", 75, 2015)
+        } else {
+            let parts = trimmed.components(separatedBy: " ")
+            let short = parts.count > 1 ? parts.dropFirst().joined(separator: " ") : trimmed
+            return (fallbackGenres.isEmpty ? ["Action", "Role-playing (RPG)"] : Array(fallbackGenres.prefix(2)), short, 75, 2015)
+        }
+    }
+
     func loadHomeCuratedRecommendations(
         games: [Game],
         profile: ProfileStore,
-        forceReload: Bool = false
+        forceReload: Bool = false,
+        advanceRotation: Bool = false
     ) async {
-        let oneDay: TimeInterval = 86400 // 24 timmar
-        let libraryCount = games.count
-        let currentPlatforms = profile.platforms
+        let profileID = ProfileManager.shared.activeProfileId
+        hydrateHomeCacheIfNeeded(for: profileID)
 
-        // Om vi redan har rekommendationer och det gått under 24 timmar samt biblioteksstorlek och plattformar inte ändrats
-        if !forceReload,
-           !homeCuratedRecommendations.isEmpty,
-           let last = lastHomeFetched,
-           Date().timeIntervalSince(last) < oneDay,
-           abs(libraryCount - lastHomeGameCount) < 2,
-           currentPlatforms == lastHomePlatforms {
+        let didPrune = pruneAndBackfill(games: games, profile: profile)
+        let currentPlatforms = profile.platforms
+        let libraryCount = games.count
+        let now = Date()
+
+        let timerExpired: Bool = {
+            guard let last = lastHomeUpdatedAt else { return false }
+            return now.timeIntervalSince(last) >= ForYouRecommendationRanker.weeklyRefreshInterval
+        }()
+
+        let shouldFetch = forceReload || ForYouRecommendationRanker.shouldRefresh(
+            lastUpdatedAt: lastHomeUpdatedAt,
+            now: now,
+            visibleCount: homeCuratedRecommendations.count,
+            cachedPlatforms: lastHomePlatforms,
+            currentPlatforms: currentPlatforms,
+            cachedLibraryCount: lastHomeGameCount,
+            currentLibraryCount: libraryCount
+        )
+
+        if !shouldFetch {
+            if didPrune {
+                persistHomeCache(for: profileID)
+            }
             return
         }
 
         isLoadingHomeRecommendations = true
+        defer { isLoadingHomeRecommendations = false }
+
+        let shouldRotate = advanceRotation || timerExpired
+        if shouldRotate && !homeCuratedRecommendations.isEmpty {
+            let currentIDs = homeCuratedRecommendations.map(\.game.id)
+            var mergedHistory = recentlyShownHomeIDs.filter { !currentIDs.contains($0) }
+            mergedHistory.append(contentsOf: currentIDs)
+            if mergedHistory.count > 48 {
+                mergedHistory = Array(mergedHistory.suffix(48))
+            }
+            recentlyShownHomeIDs = mergedHistory
+            homeRotationEpoch += 1
+        }
+        let activeEpoch = homeRotationEpoch
+        let recentIDSet = Set(recentlyShownHomeIDs)
+
         let libraryTitles = Set(games.map { $0.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) })
         let libraryCanonicalTitles = Set(games.map { IGDBGame.canonicalBaseTitle($0.title) }.filter { !$0.isEmpty })
         let libraryIDs = Set(games.compactMap { $0.igdbID })
+        let dismissedIDs = profile.dismissedRecommendationIDSet
+        let dismissedCanonicalTitles = profile.dismissedRecommendationCanonicalTitles
 
         // Bestäm användarens aktiva plattformar
         let rawUserPlatforms = profile.platforms.isEmpty ? PlatformMatcher.currentProfilePlatforms() : profile.platforms
@@ -784,8 +1241,8 @@ final class ForYouEngine: ObservableObject {
         }
 
         let userPlatformIDs = Set(PlatformMatcher.igdbPlatformIDs(for: effectivePlatforms))
+        let platformIDList = Array(userPlatformIDs)
 
-        // Kontrollera om användaren spelar på moderna plattformar (PS5, XSX, Switch, PC, PS4 etc.)
         let hasModernPlatform = effectivePlatforms.contains { p in
             let lower = p.lowercased()
             return lower.contains("playstation 5") || lower.contains("ps5") ||
@@ -796,56 +1253,8 @@ final class ForYouEngine: ObservableObject {
                    lower.contains("mac") || lower.contains("vr") ||
                    lower.contains("mobil") || lower.contains("ipad")
         }
-        // Senaste konsollgenerationen lanserades 2020: fokusera på spel släppta från och med 2020
-        let minReleaseYear = hasModernPlatform ? 2020 : 1970
 
-        var seenIDs = Set<Int>()
-        var seenCanonicals = Set<String>()
-
-        func isEligibleGame(_ game: IGDBGame) -> Bool {
-            if game.isDLC || game.isSpecialEditionOrBundle { return false }
-            if libraryIDs.contains(game.id) || seenIDs.contains(game.id) {
-                return false
-            }
-            if let parent = game.parentGame, libraryIDs.contains(parent) {
-                return false
-            }
-            if let vParent = game.versionParent, libraryIDs.contains(vParent) {
-                return false
-            }
-
-            let trimmedTitle = game.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            if libraryTitles.contains(trimmedTitle) {
-                return false
-            }
-
-            let canonical = IGDBGame.canonicalBaseTitle(game.name)
-            if !canonical.isEmpty && (libraryCanonicalTitles.contains(canonical) || seenCanonicals.contains(canonical)) {
-                return false
-            }
-
-            // Kvalitetsspärr så att inte obskyra eller svagt rankade utgåvor rekommenderas
-            if let r = game.totalRating, r < 72 {
-                return false
-            }
-
-            // Fokus på nyare spel (senaste konsollgenerationen: >= 2020)
-            if let year = game.releaseYear {
-                if year < minReleaseYear { return false }
-            } else if minReleaseYear >= 2020 {
-                // Om inget release date finns alls och vi kräver nyare spel, exkludera
-                if game.firstReleaseDate == nil { return false }
-            }
-
-            // Måste finnas tillgängligt på minst en av konsolerna användaren äger/spelar på
-            return PlatformMatcher.isPlayableOnUserPlatforms(
-                game: game,
-                userPlatforms: effectivePlatforms,
-                userPlatformIDs: userPlatformIDs
-            )
-        }
-
-        // Exkludera spel som användaren lagt bort med lågt betyg från att styra rekommendationerna
+        // Exkludera övergivna spel med lågt betyg från att styra rekommendationerna
         let positiveGames = games.filter { g in
             guard g.isOwned else { return false }
             if g.status == .abandoned && (g.rating ?? 0) < 7 {
@@ -854,7 +1263,46 @@ final class ForYouEngine: ObservableObject {
             return true
         }
 
-        // 1. Primär signal: Användarens Favoritspel från profilen
+        // Genre- & utvecklaraffinitet från profil + bibliotek
+        var genreAffinity: [String: Double] = [:]
+        for favGenre in profile.favoriteGenres where !favGenre.isEmpty {
+            for mapped in ForYouGenreMapper.toIGDBGenres(favGenre) {
+                genreAffinity[mapped, default: 0] += 4.5
+            }
+        }
+        for g in positiveGames {
+            let ratingWeight: Double = (g.rating ?? 0) >= 8 ? 2.0 : ((g.status == .playing || g.status == .completed) ? 1.4 : 0.9)
+            for rawGenre in g.genres where !rawGenre.isEmpty {
+                for mapped in ForYouGenreMapper.toIGDBGenres(rawGenre) {
+                    genreAffinity[mapped, default: 0] += ratingWeight
+                }
+            }
+        }
+        let sortedAffinityGenres = genreAffinity.sorted { $0.value > $1.value }.map(\.key)
+        let primaryQueryGenres = sortedAffinityGenres.isEmpty ? ["Action", "Role-playing (RPG)", "Adventure"] : Array(sortedAffinityGenres.prefix(3))
+
+        var devAffinity: [String: Double] = [:]
+        for g in positiveGames {
+            let weight: Double = (g.rating ?? 0) >= 8 ? 2.5 : (g.status == .completed ? 1.5 : 0.8)
+            for dev in g.developers where !dev.isEmpty {
+                let clean = dev.trimmingCharacters(in: .whitespacesAndNewlines)
+                if clean.lowercased() != "unknown" && clean.count > 2 {
+                    devAffinity[clean, default: 0] += weight
+                }
+            }
+        }
+        let topDevelopers = devAffinity.sorted { $0.value > $1.value }.map(\.key)
+
+        // Spel-DNA & Spelhumör
+        let spelDNA = SpelDNACalculator.calculate(games: games, playFor: profile.playFor)
+        let spelDNAGenres: Set<String> = Set(spelDNA.map { extractGenresForArchetype($0.archetypeID, fallback: primaryQueryGenres) } ?? [])
+
+        let trimmedMood = profile.playingMood.trimmingCharacters(in: .whitespacesAndNewlines)
+        let moodConfig: (genres: [String], shortTitle: String, minRating: Int, startYear: Int)? = trimmedMood.isEmpty
+            ? nil
+            : moodQueryConfig(for: trimmedMood, fallbackGenres: primaryQueryGenres)
+
+        // Bygg referensspel (favoriter -> aktiva -> högt betygsatta/klarade)
         let favoriteGames: [Game] = profile.favoriteGameIDs.compactMap { favID in
             let lower = favID.lowercased()
             return positiveGames.first(where: {
@@ -862,140 +1310,251 @@ final class ForYouEngine: ObservableObject {
                 ($0.igdbID != nil && String($0.igdbID!) == favID)
             })
         }
-
-        // 2. Aktiva spel som spelas just nu
         let activeGames = positiveGames.filter { $0.status == .playing }
-
-        // 3. Högt betygsatta eller klarade spel (>= 7)
         let ratedOrCompleted = positiveGames
             .filter { ($0.rating ?? 0) >= 7 || $0.status == .completed }
             .sorted { ($0.rating ?? 7) > ($1.rating ?? 7) }
 
-        var referenceItems: [(game: Game, badgePrefix: String)] = []
-        for fav in favoriteGames.prefix(3) {
-            referenceItems.append((fav, "Favorit"))
-        }
-        for act in activeGames.prefix(2) {
-            if !referenceItems.contains(where: { $0.game.id == act.id }) {
-                referenceItems.append((act, "Passar"))
+        var allRefs: [(game: Game, badgePrefix: String, weight: Double)] = []
+        for fav in favoriteGames {
+            if !allRefs.contains(where: { $0.game.id == fav.id }) {
+                allRefs.append((fav, "Favorit", 2.0))
             }
         }
-        for r in ratedOrCompleted.prefix(3) {
-            if !referenceItems.contains(where: { $0.game.id == r.id }) {
-                referenceItems.append((r, "Toppval"))
+        for act in activeGames {
+            if !allRefs.contains(where: { $0.game.id == act.id }) {
+                allRefs.append((act, "Spelar nu", 1.5))
             }
         }
-        if referenceItems.isEmpty {
-            for g in positiveGames.prefix(2) {
-                referenceItems.append((g, "Liknar"))
+        for r in ratedOrCompleted {
+            if !allRefs.contains(where: { $0.game.id == r.id }) {
+                allRefs.append((r, "Toppval", 1.2))
+            }
+        }
+        if allRefs.isEmpty {
+            for g in positiveGames.prefix(4) {
+                allRefs.append((g, "Liknar", 1.0))
             }
         }
 
-        let platformIDList = Array(userPlatformIDs)
-        var bucketedRecommendations: [[CuratedRecommendation]] = []
+        let refsWithIGDB = allRefs.filter { $0.game.igdbID != nil }
+        let selectedRefs: [(game: Game, badgePrefix: String, weight: Double)]
+        if refsWithIGDB.count > 8 {
+            let pinned = Array(refsWithIGDB.prefix(3))
+            let rest = Array(refsWithIGDB.dropFirst(3))
+            let shift = activeEpoch % rest.count
+            let rotated = Array(rest[shift...] + rest[..<shift])
+            selectedRefs = pinned + Array(rotated.prefix(5))
+        } else {
+            selectedRefs = Array(refsWithIGDB.prefix(8))
+        }
 
-        // Kurerar rekommendationer för varje referensspel
-        for ref in referenceItems {
-            let refGame = ref.game
-            let refGenres = Set(refGame.genres.map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) })
-            var candidateResults: [IGDBGame] = []
+        let refIDs = selectedRefs.compactMap { $0.game.igdbID }
+        let refMetaByID = Dictionary(
+            selectedRefs.compactMap { ref -> (Int, (game: Game, badgePrefix: String, weight: Double))? in
+                guard let id = ref.game.igdbID else { return nil }
+                return (id, ref)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
 
-            // A. Hämta officiellt liknande spel från IGDB med krav på genreöverlapp
-            if let igdbID = refGame.igdbID {
-                if let similar = try? await IGDBService.shared.fetchSimilarGames(forGameID: igdbID, limit: 18) {
-                    for g in similar where isEligibleGame(g) {
-                        let simGenres = Set(g.genres?.map { $0.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) } ?? [])
-                        if !refGenres.isEmpty && !simGenres.isEmpty && refGenres.isDisjoint(with: simGenres) {
-                            continue
-                        }
-                        candidateResults.append(g)
+        let modernSort: DiscoverSortOption = (activeEpoch % 2 == 0) ? .popularity : .rating
+        let modernOffset = (activeEpoch % 4) * 10
+        let classicOffset = (activeEpoch % 3) * 10
+        let moodOrStudioOffset = (activeEpoch % 3) * 8
+        let selectedStudioForHome: String? = topDevelopers.isEmpty ? nil : topDevelopers[activeEpoch % min(topDevelopers.count, 5)]
+
+        // Parallell hämtning av 4 oberoende kandidat-källor
+        async let similarFetch: (games: [IGDBGame], refMatchesByCandidateID: [Int: [SimilarMatchRef]]) = {
+            guard !refIDs.isEmpty else { return ([], [:]) }
+            guard let idMap = try? await IGDBService.shared.fetchSimilarGameIDMap(forGameIDs: refIDs) else {
+                return ([], [:])
+            }
+            var refMatches: [Int: [SimilarMatchRef]] = [:]
+            var orderedCandidateIDs: [Int] = []
+            var seenCandIDs = Set<Int>()
+
+            for (refID, similarIDs) in idMap {
+                guard let ref = refMetaByID[refID] else { continue }
+                let refGenres = Set(ref.game.genres.flatMap { ForYouGenreMapper.toIGDBGenres($0) })
+                let matchRef = SimilarMatchRef(
+                    referenceTitle: ref.game.title,
+                    badgePrefix: ref.badgePrefix,
+                    weight: ref.weight,
+                    referenceGenres: refGenres
+                )
+                for candID in similarIDs.prefix(20) {
+                    if libraryIDs.contains(candID) || dismissedIDs.contains(candID) { continue }
+                    refMatches[candID, default: []].append(matchRef)
+                    if !seenCandIDs.contains(candID) {
+                        seenCandIDs.insert(candID)
+                        orderedCandidateIDs.append(candID)
                     }
                 }
             }
+            // Prioritera kandidater som matchar flera referenser
+            let prioritizedIDs = orderedCandidateIDs
+                .sorted { (refMatches[$0]?.count ?? 0) > (refMatches[$1]?.count ?? 0) }
+                .prefix(120)
+            let fetched = (try? await IGDBService.shared.fetchGamesByIDs(Array(prioritizedIDs), minRating: 72, minRatingCount: 15)) ?? []
+            return (fetched, refMatches)
+        }()
 
-            // B. Om för få liknande spel fanns från senaste generationen på användarens konsoler:
-            // Sök via discoverGames med samma genre och krav på minReleaseYear + användarens konsoler
-            if candidateResults.count < 3 {
-                let genres = refGame.genres.filter { !$0.isEmpty }
-                if !genres.isEmpty {
-                    if let discovered = try? await IGDBService.shared.discoverGames(
-                        startYear: minReleaseYear,
-                        platformIDs: platformIDList,
-                        genres: Array(genres.prefix(2)),
-                        minRating: 76,
-                        sortOption: .rating,
-                        limit: 12
-                    ) {
-                        for g in discovered where isEligibleGame(g) {
-                            if !candidateResults.contains(where: { $0.id == g.id }) {
-                                candidateResults.append(g)
-                            }
-                        }
-                    }
-                }
-            }
+        async let modernFetch: [IGDBGame] = (try? await IGDBService.shared.discoverGames(
+            startYear: hasModernPlatform ? 2020 : 1985,
+            platformIDs: platformIDList,
+            genres: primaryQueryGenres,
+            minRating: 76,
+            minRatingCount: 25,
+            sortOption: modernSort,
+            limit: 28,
+            offset: modernOffset
+        )) ?? []
 
-            let shortTitle = refGame.title.components(separatedBy: ":").first?.trimmingCharacters(in: .whitespaces) ?? refGame.title
-            let badgeText = "\(ref.badgePrefix): \(shortTitle)"
-
-            var bucket: [CuratedRecommendation] = []
-            for g in candidateResults.prefix(4) {
-                seenIDs.insert(g.id)
-                let canonical = IGDBGame.canonicalBaseTitle(g.name)
-                if !canonical.isEmpty { seenCanonicals.insert(canonical) }
-                bucket.append(CuratedRecommendation(game: g, matchedReason: badgeText))
-            }
-            if !bucket.isEmpty {
-                bucketedRecommendations.append(bucket)
-            }
-        }
-
-        // Blanda (round-robin) mellan referensspelen så att hyllan får maximal variation direkt från första kortet
-        var allCurated: [CuratedRecommendation] = []
-        let maxBucketCount = bucketedRecommendations.map(\.count).max() ?? 0
-        for row in 0..<maxBucketCount {
-            for bucket in bucketedRecommendations {
-                if row < bucket.count {
-                    allCurated.append(bucket[row])
-                }
-            }
-        }
-
-        // Fallback om för få hittades - prioritera profilens favoritgenrer och topprankade nyare spel på användarens konsoler
-        if allCurated.count < 10 {
-            let profileGenres = Array(profile.favoriteGenres)
-            var counts: [String: Int] = [:]
-            for game in positiveGames {
-                for g in game.genres where !g.isEmpty {
-                    counts[g, default: 0] += 1
-                }
-            }
-            let userTopGenres = counts.sorted { $0.value > $1.value }.map(\.key)
-            let fallbackGenres = !profileGenres.isEmpty ? profileGenres : (userTopGenres.isEmpty ? ["Action", "Role-playing (RPG)", "Adventure"] : userTopGenres)
-
-            if let fallback = try? await IGDBService.shared.discoverGames(
-                startYear: minReleaseYear,
+        async let classicFetch: [IGDBGame] = {
+            guard hasModernPlatform else { return [] }
+            return (try? await IGDBService.shared.discoverGames(
+                startYear: 2015,
+                endYear: 2019,
                 platformIDs: platformIDList,
-                genres: Array(fallbackGenres.prefix(3)),
-                minRating: 76,
-                sortOption: .popularity,
-                limit: 20
-            ) {
-                for g in fallback where isEligibleGame(g) {
-                    seenIDs.insert(g.id)
-                    let canonical = IGDBGame.canonicalBaseTitle(g.name)
-                    if !canonical.isEmpty { seenCanonicals.insert(canonical) }
-                    allCurated.append(CuratedRecommendation(game: g, matchedReason: "Toppval i din smak"))
-                    if allCurated.count >= 16 { break }
-                }
+                genres: primaryQueryGenres,
+                minRating: 82,
+                minRatingCount: 60,
+                sortOption: .rating,
+                limit: 18,
+                offset: classicOffset
+            )) ?? []
+        }()
+
+        async let moodOrStudioFetch: (games: [IGDBGame], moodLabel: String?) = {
+            if let mc = moodConfig {
+                let res = (try? await IGDBService.shared.discoverGames(
+                    startYear: hasModernPlatform ? mc.startYear : 1990,
+                    platformIDs: platformIDList,
+                    genres: mc.genres,
+                    minRating: mc.minRating,
+                    minRatingCount: 20,
+                    sortOption: .popularity,
+                    limit: 20,
+                    offset: moodOrStudioOffset
+                )) ?? []
+                return (res, mc.shortTitle)
+            } else if let studio = selectedStudioForHome {
+                let res = (try? await IGDBService.shared.discoverGames(
+                    startYear: hasModernPlatform ? 2015 : 1990,
+                    platformIDs: platformIDList,
+                    developer: studio,
+                    minRating: 76,
+                    minRatingCount: 20,
+                    sortOption: .popularity,
+                    limit: 16,
+                    offset: 0
+                )) ?? []
+                return (res, nil)
+            }
+            return ([], nil)
+        }()
+
+        let (similarResult, modernGames, classicGames, moodStudioResult) = await (
+            similarFetch,
+            modernFetch,
+            classicFetch,
+            moodOrStudioFetch
+        )
+
+        var gamesByID: [Int: IGDBGame] = [:]
+        var moodLabelByID: [Int: String] = [:]
+        for g in similarResult.games { gamesByID[g.id] = g }
+        for g in modernGames { gamesByID[g.id] = g }
+        for g in classicGames { gamesByID[g.id] = g }
+        for g in moodStudioResult.games {
+            gamesByID[g.id] = g
+            if let ml = moodStudioResult.moodLabel {
+                moodLabelByID[g.id] = ml
             }
         }
 
-        self.homeCuratedRecommendations = Array(allCurated.prefix(16))
-        self.lastHomeFetched = Date()
-        self.lastHomeGameCount = libraryCount
-        self.lastHomePlatforms = currentPlatforms
-        self.isLoadingHomeRecommendations = false
+        let currentYear = Calendar.current.component(.year, from: now)
+        let rankingContext = ForYouRankingContext(
+            currentYear: currentYear,
+            hasModernPlatform: hasModernPlatform,
+            libraryIDs: libraryIDs,
+            libraryTitles: libraryTitles,
+            libraryCanonicalTitles: libraryCanonicalTitles,
+            dismissedIDs: dismissedIDs,
+            dismissedCanonicalTitles: dismissedCanonicalTitles,
+            genreAffinity: genreAffinity,
+            developerAffinity: devAffinity,
+            spelDNAGenres: spelDNAGenres,
+            moodGenres: Set(moodConfig?.genres ?? []),
+            activeMoodShortTitle: moodConfig?.shortTitle,
+            recentlyShownIDs: recentIDSet,
+            rotationEpoch: activeEpoch
+        )
+
+        func buildInputs(from pool: [Int: IGDBGame]) -> [ForYouCandidateInput] {
+            pool.values.map { g in
+                let isPlayable = PlatformMatcher.isPlayableOnUserPlatforms(
+                    game: g,
+                    userPlatforms: effectivePlatforms,
+                    userPlatformIDs: userPlatformIDs
+                )
+                return ForYouCandidateInput(
+                    id: g.id,
+                    name: g.name,
+                    canonicalTitle: IGDBGame.canonicalBaseTitle(g.name),
+                    releaseYear: g.releaseYear,
+                    isUnreleased: g.isUnreleased,
+                    isDLCOrBundle: g.isDLC || g.isSpecialEditionOrBundle,
+                    hasCover: g.cover?.imageId != nil,
+                    genres: g.genres?.map(\.name) ?? [],
+                    themes: g.themes?.map(\.name) ?? [],
+                    developer: g.developerName,
+                    totalRating: g.totalRating,
+                    totalRatingCount: g.totalRatingCount,
+                    franchiseKey: franchiseKey(for: g),
+                    isPlayableOnUserPlatforms: isPlayable,
+                    similarMatches: similarResult.refMatchesByCandidateID[g.id] ?? [],
+                    matchedMoodLabel: moodLabelByID[g.id]
+                )
+            }
+        }
+
+        var ranked = ForYouRecommendationRanker.rank(candidates: buildInputs(from: gamesByID), context: rankingContext)
+
+        // Bredare fallback om färre än 8 giltiga rekommendationer hittades (t.ex. smal plattform eller många dolda titlar)
+        if ranked.visible.count < 8 {
+            if let fallback = try? await IGDBService.shared.discoverGames(
+                startYear: hasModernPlatform ? 2015 : 1985,
+                platformIDs: platformIDList,
+                genres: [],
+                minRating: 72,
+                minRatingCount: 10,
+                sortOption: .popularity,
+                limit: 40,
+                offset: 0
+            ) {
+                for g in fallback { gamesByID[g.id] = g }
+                ranked = ForYouRecommendationRanker.rank(candidates: buildInputs(from: gamesByID), context: rankingContext)
+            }
+        }
+
+        let newVisible: [CuratedRecommendation] = ranked.visible.compactMap { item in
+            gamesByID[item.id].map { CuratedRecommendation(game: $0, matchedReason: item.matchedReason) }
+        }
+        let newReserve: [CuratedRecommendation] = ranked.reserve.compactMap { item in
+            gamesByID[item.id].map { CuratedRecommendation(game: $0, matchedReason: item.matchedReason) }
+        }
+
+        // Behåll befintliga kort om nätverket misslyckades helt
+        if !newVisible.isEmpty || homeCuratedRecommendations.isEmpty {
+            self.homeCuratedRecommendations = newVisible
+            self.homeReserveRecommendations = newReserve
+            self.lastHomeUpdatedAt = now
+            self.lastHomeGameCount = libraryCount
+            self.lastHomePlatforms = currentPlatforms
+            self.persistHomeCache(for: profileID)
+        }
     }
 
     // MARK: - 5. Flik 2: Spelminnen & Nostalgi Radar

@@ -49,6 +49,7 @@ private enum ExploreSheet: Identifiable {
 
 struct ExploreView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject var profile: ProfileStore
     @EnvironmentObject var store: LibraryStore
 
@@ -74,6 +75,9 @@ struct ExploreView: View {
     @State private var showingAvatarPickerSheet: Bool = false
     @State private var showingPairingSheet: Bool = false
     @State private var showingWrappedSheet: Bool = false
+    @State private var showingDismissedRecommendationsSheet: Bool = false
+    @State private var undoDismissEntry: DismissedHomeEntry? = nil
+    @State private var undoToastTask: Task<Void, Never>? = nil
     @State private var selectedGameForDetail: Game? = nil
     @State private var sheetSelectedGameForDetail: Game? = nil
 
@@ -204,7 +208,7 @@ struct ExploreView: View {
                 news.reload(platforms: prefs.platforms, minAge: prefs.minAge, libraryGames: store.games)
                 async let trFetch: Void = trending.fetch(platformFamilies: prefs.platforms, news: news.items, forceReload: true)
                 async let upFetch: Void = loadUpcomingHighlight()
-                async let fyFetch: Void = ForYouEngine.shared.loadHomeCuratedRecommendations(games: store.games, profile: profile, forceReload: true)
+                async let fyFetch: Void = ForYouEngine.shared.loadHomeCuratedRecommendations(games: store.games, profile: profile, forceReload: false)
                 _ = await (trFetch, upFetch, fyFetch)
             }
             .onChange(of: profile.platforms) { _, _ in
@@ -213,9 +217,22 @@ struct ExploreView: View {
                 Task {
                     async let trFetch: Void = trending.fetch(platformFamilies: prefs.platforms, news: news.items, forceReload: true)
                     async let upFetch: Void = loadUpcomingHighlight()
-                    async let fyFetch: Void = ForYouEngine.shared.loadHomeCuratedRecommendations(games: store.games, profile: profile, forceReload: true)
+                    async let fyFetch: Void = ForYouEngine.shared.loadHomeCuratedRecommendations(games: store.games, profile: profile, forceReload: true, advanceRotation: false)
                     _ = await (trFetch, upFetch, fyFetch)
                 }
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    Task {
+                        await ForYouEngine.shared.loadHomeCuratedRecommendations(games: store.games, profile: profile, forceReload: false)
+                    }
+                }
+            }
+            .onChange(of: store.games.count) { _, _ in
+                ForYouEngine.shared.pruneUnavailableHomeRecommendations(games: store.games, profile: profile)
+            }
+            .onChange(of: profile.dismissedRecommendations) { _, _ in
+                ForYouEngine.shared.pruneUnavailableHomeRecommendations(games: store.games, profile: profile)
             }
             .sheet(item: $sheet) { route in
                 switch route {
@@ -300,6 +317,49 @@ struct ExploreView: View {
             }
             .sheet(isPresented: $showingWrappedSheet) {
                 YearWrappedSheet()
+            }
+            .sheet(isPresented: $showingDismissedRecommendationsSheet) {
+                DismissedRecommendationsSheet()
+                    .environmentObject(profile)
+                    .presentationDetents([.medium, .large])
+            }
+            .overlay(alignment: .bottom) {
+                if let entry = undoDismissEntry {
+                    HStack(spacing: 12) {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.textSecondary)
+
+                        Text("Dold: \(entry.recommendation.game.name)")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.textPrimary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        Button("Ångra") {
+                            undoToastTask?.cancel()
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                ForYouEngine.shared.undoDismissRecommendation(entry, profile: profile)
+                                undoDismissEntry = nil
+                            }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Color.brandRed)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color(hex: "#1C1C1E"), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(0.45), radius: 12, x: 0, y: 6)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
             .alert("Hitta spel i IGDB", isPresented: findAlertBinding) {
                 Button("OK", role: .cancel) { findError = nil }
@@ -943,7 +1003,16 @@ struct ExploreView: View {
             Group {
                 switch selectedDiscoverTab {
                 case .forYou:
-                    LiveDiscoverySection(refreshTrigger: forYouRefreshID, mode: .forYouOnly)
+                    LiveDiscoverySection(
+                        refreshTrigger: forYouRefreshID,
+                        mode: .forYouOnly,
+                        onDismissedRecommendation: { entry in
+                            showUndoDismissToast(entry)
+                        },
+                        onOpenHiddenTitles: {
+                            showingDismissedRecommendationsSheet = true
+                        }
+                    )
                 case .trending:
                     TrendingSection(
                         items: trending.items,
@@ -1002,10 +1071,38 @@ struct ExploreView: View {
 
                 Spacer()
 
-                NavigationLink(destination: ForYouHubView()) {
-                    Text("Spel-DNA & Minnen ›")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.brandRed)
+                HStack(spacing: 10) {
+                    NavigationLink(destination: ForYouHubView()) {
+                        Text("Spel-DNA & Minnen ›")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.brandRed)
+                    }
+
+                    Menu {
+                        Button {
+                            Task {
+                                await ForYouEngine.shared.loadHomeCuratedRecommendations(
+                                    games: store.games,
+                                    profile: profile,
+                                    forceReload: true,
+                                    advanceRotation: true
+                                )
+                            }
+                        } label: {
+                            Label("Förnya listan nu", systemImage: "arrow.clockwise")
+                        }
+
+                        Button {
+                            showingDismissedRecommendationsSheet = true
+                        } label: {
+                            Label("Dolda titlar (\(profile.dismissedRecommendations.count))", systemImage: "eye.slash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                    .accessibilityLabel("Fler alternativ för För dig")
                 }
             case .trending:
                 Text("TRENDAR JUST NU")
@@ -1705,6 +1802,20 @@ struct ExploreView: View {
             }
             .buttonStyle(.plain)
             .padding(.top, 10)
+        }
+    }
+
+    private func showUndoDismissToast(_ entry: DismissedHomeEntry) {
+        undoToastTask?.cancel()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            undoDismissEntry = entry
+        }
+        undoToastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                undoDismissEntry = nil
+            }
         }
     }
 

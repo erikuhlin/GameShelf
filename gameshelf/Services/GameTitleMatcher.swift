@@ -29,7 +29,7 @@ public nonisolated enum GameTitleMatcher: Sendable {
     ]
     
     private static let badWords: Set<String> = [
-        "soundtrack", "season pass", "dlc", "content", "artbook", "ost"
+        "soundtrack", "season pass", "dlc", "content", "artbook", "ost", "expansion"
     ]
     
     /// Kontrollerar om `candidateTitle` (från Steam, Metacritic etc.) matchar `gameTitle`.
@@ -64,8 +64,8 @@ public nonisolated enum GameTitleMatcher: Sendable {
             let prefixMatches = zip(t1, t2).allSatisfy { $0 == $1 }
             if prefixMatches {
                 let remainder = t2.dropFirst(t1.count)
-                // Resten måste uteslutande bestå av godkända utgåveord (t.ex. "The Definitive Edition", "GOTY")
-                if remainder.allSatisfy({ recognizedEditionWords.contains($0) }) {
+                // Resten måste uteslutande bestå av godkända utgåveord eller årtal (t.ex. "The Definitive Edition", "GOTY", "(2005)")
+                if remainder.allSatisfy({ recognizedEditionWords.contains($0) || isReleaseYear($0) }) {
                     return true
                 }
             }
@@ -76,7 +76,23 @@ public nonisolated enum GameTitleMatcher: Sendable {
             let prefixMatches = zip(t2, t1).allSatisfy { $0 == $1 }
             if prefixMatches {
                 let remainder = t1.dropFirst(t2.count)
-                if remainder.allSatisfy({ recognizedEditionWords.contains($0) }) {
+                if remainder.allSatisfy({ recognizedEditionWords.contains($0) || isReleaseYear($0) }) {
+                    return true
+                }
+            }
+        }
+
+        // Tillåt undertitel efter kolon för numrerade titlar (t.ex. "The Witcher 3" vs "The Witcher 3: Wild Hunt Remastered")
+        if !numbers1.isEmpty {
+            if candidateTitle.contains(":") {
+                let candidateBase = tokenize(candidateTitle.components(separatedBy: ":").first ?? "")
+                if !candidateBase.isEmpty && candidateBase == t1 {
+                    return true
+                }
+            }
+            if gameTitle.contains(":") {
+                let gameBase = tokenize(gameTitle.components(separatedBy: ":").first ?? "")
+                if !gameBase.isEmpty && gameBase == t2 {
                     return true
                 }
             }
@@ -118,12 +134,14 @@ public nonisolated enum GameTitleMatcher: Sendable {
             }
     }
     
-    private static func isSequenceNumber(_ token: String) -> Bool {
+    private static func isReleaseYear(_ token: String) -> Bool {
         guard let num = Int(token) else { return false }
+        return (1970...2040).contains(num)
+    }
+
+    private static func isSequenceNumber(_ token: String) -> Bool {
+        guard Int(token) != nil else { return false }
         // Årtal (1970–2040) betraktas inte som sekvensnummer
-        if num >= 1970 && num <= 2040 {
-            return false
-        }
-        return true
+        return !isReleaseYear(token)
     }
 }

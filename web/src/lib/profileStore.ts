@@ -129,6 +129,8 @@ export const DEFAULT_PROFILE: UserProfile = {
   gotyByYear: {},
   wrappedGamesByYear: {},
   wrappedOrderByYear: {},
+  dismissedRecommendationIDs: [],
+  dismissedRecommendationTitles: {},
 };
 
 export function loadUserProfile(): UserProfile {

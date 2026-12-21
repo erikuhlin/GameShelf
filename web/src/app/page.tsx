@@ -328,6 +328,13 @@ export default function HomePage() {
             prefs.wrappedOrderByYear && typeof prefs.wrappedOrderByYear === 'object'
               ? prefs.wrappedOrderByYear
               : {},
+          dismissedRecommendationIDs: Array.isArray(prefs.dismissedRecommendationIDs)
+            ? prefs.dismissedRecommendationIDs.filter((n: unknown): n is number => typeof n === 'number')
+            : [],
+          dismissedRecommendationTitles:
+            prefs.dismissedRecommendationTitles && typeof prefs.dismissedRecommendationTitles === 'object'
+              ? prefs.dismissedRecommendationTitles
+              : {},
         };
         setUserProfile(updated);
         setProfileName(updated.username);
@@ -364,6 +371,8 @@ export default function HomePage() {
         gotyByYear: full.gotyByYear || {},
         wrappedGamesByYear: full.wrappedGamesByYear || {},
         wrappedOrderByYear: full.wrappedOrderByYear || {},
+        dismissedRecommendationIDs: full.dismissedRecommendationIDs || [],
+        dismissedRecommendationTitles: full.dismissedRecommendationTitles || {},
       };
 
       const basePayload: Record<string, any> = {
@@ -462,6 +471,13 @@ export default function HomePage() {
               wrappedOrderByYear:
                 prefs.wrappedOrderByYear && typeof prefs.wrappedOrderByYear === 'object'
                   ? prefs.wrappedOrderByYear
+                  : {},
+              dismissedRecommendationIDs: Array.isArray(prefs.dismissedRecommendationIDs)
+                ? prefs.dismissedRecommendationIDs.filter((n: unknown): n is number => typeof n === 'number')
+                : [],
+              dismissedRecommendationTitles:
+                prefs.dismissedRecommendationTitles && typeof prefs.dismissedRecommendationTitles === 'object'
+                  ? prefs.dismissedRecommendationTitles
                   : {},
             };
             setUserProfile(updated);

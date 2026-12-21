@@ -512,17 +512,95 @@ struct TrendingGameResult: Sendable {
         return try await requestGames(body: bodyString, url: url, token: token)
     }
 
+    nonisolated private struct IGDBSimilarIDsRow: Decodable, Sendable {
+        let id: Int
+        let similar_games: [Int]?
+    }
+
+    /// Hämtar endast ID-mappning för similar_games i ett enda lättviktigt batch-anrop (utan HLTB/detaljdata)
+    func fetchSimilarGameIDMap(forGameIDs ids: [Int]) async throws -> [Int: [Int]] {
+        var uniqueIDs: [Int] = []
+        var seen = Set<Int>()
+        for id in ids where !seen.contains(id) {
+            seen.insert(id)
+            uniqueIDs.append(id)
+            if uniqueIDs.count >= 12 { break }
+        }
+        guard !uniqueIDs.isEmpty else { return [:] }
+
+        let token = try await IGDBAuthManager.shared.getValidToken()
+        guard let url = URL(string: "https://api.igdb.com/v4/games") else { throw URLError(.badURL) }
+
+        let idList = uniqueIDs.map(String.init).joined(separator: ",")
+        let body = """
+        fields id, similar_games;
+        where id = (\(idList));
+        limit \(uniqueIDs.count);
+        """
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(IGDBAuthConfig.clientID, forHTTPHeaderField: "Client-ID")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body.data(using: .utf8)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let bodyText = String(data: data, encoding: .utf8) ?? "N/A"
+            print("[IGDBService] fetchSimilarGameIDMap failed with HTTP \(status): \(bodyText)")
+            throw URLError(.badServerResponse)
+        }
+        let rows = try JSONDecoder().decode([IGDBSimilarIDsRow].self, from: data)
+        var map: [Int: [Int]] = [:]
+        for row in rows {
+            map[row.id] = row.similar_games ?? []
+        }
+        return map
+    }
+
+    /// Hämtar spelmetadata i batch från IGDB med striktare kvalitetsfilter för rekommendationer
+    func fetchGamesByIDs(_ ids: [Int], minRating: Int = 72, minRatingCount: Int = 15) async throws -> [IGDBGame] {
+        var uniqueIDs: [Int] = []
+        var seen = Set<Int>()
+        for id in ids where !seen.contains(id) {
+            seen.insert(id)
+            uniqueIDs.append(id)
+            if uniqueIDs.count >= 150 { break }
+        }
+        guard !uniqueIDs.isEmpty else { return [] }
+
+        let token = try await IGDBAuthManager.shared.getValidToken()
+        guard let url = URL(string: "https://api.igdb.com/v4/games") else { throw URLError(.badURL) }
+
+        let idList = uniqueIDs.map(String.init).joined(separator: ",")
+        let body = """
+        fields name, summary, first_release_date, cover.image_id, platforms.id, platforms.name, genres.name, themes.name, involved_companies.company.name, involved_companies.developer, total_rating, total_rating_count, aggregated_rating, hypes, category, game_type, parent_game, version_parent, collection.id, collection.name, franchises.id, franchises.name;
+        where id = (\(idList)) & cover != null & version_parent = null & game_type != (1, 2, 3, 5, 11, 12, 13, 14) & total_rating != null & total_rating >= \(minRating) & total_rating_count >= \(minRatingCount);
+        limit \(uniqueIDs.count);
+        """
+        let games = try await requestGames(body: body, url: url, token: token)
+        return games.filter { !$0.isDLC && !$0.isSpecialEditionOrBundle }
+    }
+
     /// Hämtar de officiellt liknande spelen för ett visst spel baserat på IGDBs similar_games med kvalitetsfilter
     func fetchSimilarGames(forGameID id: Int, limit: Int = 16) async throws -> [IGDBGame] {
-        let detail = try await fetchGameDetails(id: id)
-        guard let similar = detail.similarGames, !similar.isEmpty else { return [] }
+        let similarIDs: [Int]
+        if let cached = gameDetailsCache[id]?.similarGames, !cached.isEmpty {
+            similarIDs = cached.map(\.id)
+        } else {
+            let map = try await fetchSimilarGameIDMap(forGameIDs: [id])
+            similarIDs = map[id] ?? []
+        }
+        guard !similarIDs.isEmpty else { return [] }
         let fetchCount = max(limit * 2, 24)
-        let ids = similar.prefix(fetchCount).map { String($0.id) }.joined(separator: ",")
+        let ids = similarIDs.prefix(fetchCount).map(String.init).joined(separator: ",")
         let token = try await IGDBAuthManager.shared.getValidToken()
         guard let url = URL(string: "https://api.igdb.com/v4/games") else { throw URLError(.badURL) }
         let body = """
-        fields name, summary, first_release_date, cover.image_id, platforms.id, platforms.name, genres.name, total_rating, total_rating_count, category, game_type, parent_game, version_parent;
-        where id = (\(ids)) & cover != null & version_parent = null & (total_rating = null | total_rating >= 70);
+        fields name, summary, first_release_date, cover.image_id, platforms.id, platforms.name, genres.name, themes.name, total_rating, total_rating_count, category, game_type, parent_game, version_parent, collection.id, collection.name, franchises.id, franchises.name;
+        where id = (\(ids)) & cover != null & version_parent = null & total_rating != null & total_rating >= 70 & total_rating_count >= 10;
         sort total_rating desc;
         limit \(limit);
         """
@@ -540,6 +618,7 @@ struct TrendingGameResult: Sendable {
         genre: String? = nil,
         developer: String? = nil,
         minRating: Int = 0,
+        minRatingCount: Int? = nil,
         sortOption: DiscoverSortOption = .popularity,
         limit: Int = 30,
         offset: Int = 0
@@ -651,7 +730,10 @@ struct TrendingGameResult: Sendable {
 
         // 5. Betyg / Popularitetskrav vid sortering på betyg för relevans (undvik obskyra moddar/retro med få röster)
         if sortOption == .rating {
-            conditions.append("total_rating != null & total_rating_count >= 75")
+            let effectiveMinCount = max(75, minRatingCount ?? 75)
+            conditions.append("total_rating != null & total_rating_count >= \(effectiveMinCount)")
+        } else if let count = minRatingCount, count > 0 {
+            conditions.append("total_rating != null & total_rating_count >= \(count)")
         }
         if minRating > 0 {
             conditions.append("total_rating >= \(minRating)")
@@ -675,14 +757,14 @@ struct TrendingGameResult: Sendable {
             let safeQuery = resolvedQuery.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
             bodyString = """
             search "\(safeQuery)";
-            fields name, summary, first_release_date, cover.image_id, platforms.name, genres.name, total_rating, total_rating_count, involved_companies.company.name, involved_companies.developer, category, game_type, parent_game, version_parent;
+            fields name, summary, first_release_date, cover.image_id, platforms.id, platforms.name, genres.name, themes.name, total_rating, total_rating_count, involved_companies.company.name, involved_companies.developer, collection.id, collection.name, franchises.id, franchises.name, category, game_type, parent_game, version_parent;
             \(whereClause)
             offset \(offset);
             limit \(limit);
             """
         } else {
             bodyString = """
-            fields name, summary, first_release_date, cover.image_id, platforms.name, genres.name, total_rating, total_rating_count, involved_companies.company.name, involved_companies.developer, category, game_type, parent_game, version_parent;
+            fields name, summary, first_release_date, cover.image_id, platforms.id, platforms.name, genres.name, themes.name, total_rating, total_rating_count, involved_companies.company.name, involved_companies.developer, collection.id, collection.name, franchises.id, franchises.name, category, game_type, parent_game, version_parent;
             \(whereClause)
             sort \(sortOption.igdbSortClause);
             offset \(offset);

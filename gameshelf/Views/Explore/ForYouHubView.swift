@@ -37,6 +37,7 @@ struct ForYouHubView: View {
     @State private var activeNostalgiaGame: NostalgiaGameItem? = nil
     @State private var successToastText: String? = nil
     @State private var showingMoodPicker = false
+    @State private var showingDismissedSheet = false
 
     private var isCompassActive: Bool {
         selectedMood != .all || selectedEra != .all || selectedPlaytime != .all || selectedPlatformID != nil || activeQuickPreset != nil
@@ -70,16 +71,33 @@ struct ForYouHubView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    Task {
-                        await reloadCurrentTab(force: true)
+                HStack(spacing: 12) {
+                    Button {
+                        showingDismissedSheet = true
+                    } label: {
+                        Image(systemName: "eye.slash")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.ds.brandRed)
+                    .accessibilityLabel("Dolda titlar")
+
+                    Button {
+                        Task {
+                            await reloadCurrentTab(force: true)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.ds.brandRed)
+                    }
+                    .accessibilityLabel("Uppdatera")
                 }
             }
+        }
+        .sheet(isPresented: $showingDismissedSheet) {
+            DismissedRecommendationsSheet()
+                .environmentObject(profile)
+                .presentationDetents([.medium, .large])
         }
         .task {
             await reloadCurrentTab(force: false)
@@ -767,6 +785,22 @@ struct ForYouHubView: View {
             }
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(role: .destructive) {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    _ = engine.dismissRecommendation(game: game, profile: profile)
+                }
+                showToast("Dold från För dig")
+            } label: {
+                Label("Inte intresserad", systemImage: "eye.slash")
+            }
+
+            Button {
+                showingDismissedSheet = true
+            } label: {
+                Label("Hantera dolda titlar", systemImage: "eye.slash.circle")
+            }
+        }
     }
 
     // MARK: - 3B. Spelkompassen Filtrerade Resultat

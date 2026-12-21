@@ -690,6 +690,8 @@ actor SupabaseSyncService {
         var gotyByYear: [String: String]?
         var wrappedGamesByYear: [String: [String]]?
         var wrappedOrderByYear: [String: [String]]?
+        var dismissedRecommendationIDs: [Int]?
+        var dismissedRecommendationTitles: [String: String]?
     }
 
     func fetchProfile(userId: UUID) async throws -> (username: String?, avatarUrl: String?, preferences: ProfilePreferencesData?)? {

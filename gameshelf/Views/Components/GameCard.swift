@@ -104,6 +104,7 @@ struct GameCard: View {
     let imageURL: URL?
     var badge: GameCardBadge? = nil
     var metric: GameCardMetric? = nil
+    var reason: String? = nil
 
     // Sizing & Appearance
     var width: CGFloat = 136
@@ -148,6 +149,7 @@ struct GameCard: View {
         imageURL: URL? = nil,
         badge: GameCardBadge? = nil,
         metric: GameCardMetric? = nil,
+        reason: String? = nil,
         width: CGFloat = 136,
         coverHeight: CGFloat = 176,
         cornerRadius: CGFloat = 16,
@@ -167,6 +169,7 @@ struct GameCard: View {
         self.imageURL = imageURL
         self.badge = badge
         self.metric = metric
+        self.reason = reason
         self.width = width
         self.coverHeight = coverHeight
         self.cornerRadius = cornerRadius
@@ -251,6 +254,7 @@ struct GameCard: View {
         igdbGame: IGDBGame,
         badge: GameCardBadge? = nil,
         metric: GameCardMetric? = nil,
+        reason: String? = nil,
         width: CGFloat = 136,
         coverHeight: CGFloat = 176,
         cornerRadius: CGFloat = 16,
@@ -265,6 +269,7 @@ struct GameCard: View {
         self.subtitle = meta.joined(separator: " • ")
         self.imageURL = igdbGame.coverURL
         self.badge = badge
+        self.reason = reason
         if let m = metric {
             self.metric = m
         } else if let tr = igdbGame.totalRating, tr > 0 {
@@ -554,7 +559,10 @@ struct GameCard: View {
 
     // MARK: - Standard Card Body (Explore Carousels)
     private var standardCardBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let hasReason = (reason?.isEmpty == false)
+        let bodyHeight: CGFloat = hasReason ? 108 : 92
+
+        return VStack(alignment: .leading, spacing: 0) {
             // Poster Cover Section
             coverSection
                 .frame(width: width, height: coverHeight)
@@ -579,15 +587,28 @@ struct GameCard: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .leading)
 
+                if let reason, !reason.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text(reason)
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .foregroundStyle(Color.brandRed.opacity(0.92))
+                    .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .leading)
+                }
+
                 // Footer Metric
                 footerMetricView
                     .padding(.top, 2)
             }
             .padding(10)
-            .frame(width: width, height: 92, alignment: .topLeading)
+            .frame(width: width, height: bodyHeight, alignment: .topLeading)
             .background(Color.neutralSurface)
         }
-        .frame(width: width, height: coverHeight + 92)
+        .frame(width: width, height: coverHeight + bodyHeight)
         .background(Color.neutralSurface)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
@@ -596,7 +617,7 @@ struct GameCard: View {
         )
         .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 3)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(subtitle ?? "")")
+        .accessibilityLabel("\(title), \(subtitle ?? "")\(hasReason ? ", \(reason ?? "")" : "")")
     }
 
     // MARK: - Cover Section

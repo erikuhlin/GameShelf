@@ -10,6 +10,20 @@ import Foundation
 import Combine
 import SwiftUI
 
+nonisolated struct DismissedRecommendation: Codable, Equatable, Identifiable, Sendable {
+    let igdbID: Int
+    let title: String
+    let coverImageID: String?
+    let dismissedAt: Date
+
+    var id: Int { igdbID }
+
+    var coverURL: URL? {
+        guard let imageID = coverImageID, !imageID.isEmpty else { return nil }
+        return URL(string: "https://images.igdb.com/igdb/image/upload/t_cover_small/\(imageID).jpg")
+    }
+}
+
 final class ProfileStore: ObservableObject {
     public static let shared = ProfileStore()
 
@@ -31,6 +45,7 @@ final class ProfileStore: ObservableObject {
         static let gotyByYear = "profile.gotyByYear"
         static let wrappedGamesByYear = "profile.wrappedGamesByYear"
         static let wrappedOrderByYear = "profile.wrappedOrderByYear"
+        static let dismissedRecommendations = "profile.dismissedRecommendations"
     }
 
     static let defaultBirthdate: Date = Calendar.current.date(byAdding: .year, value: -25, to: Date()) ?? Date()
@@ -250,6 +265,68 @@ final class ProfileStore: ObservableObject {
         }
     }
 
+    @Published var dismissedRecommendations: [DismissedRecommendation] = [] {
+        didSet {
+            if dismissedRecommendations != oldValue {
+                persistDismissedRecommendations(dismissedRecommendations, profileId: ProfileManager.shared.activeProfileId)
+                syncToRemote()
+            }
+        }
+    }
+
+    private func persistDismissedRecommendations(_ items: [DismissedRecommendation], profileId: UUID) {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: currentKey(Keys.dismissedRecommendations, profileId: profileId))
+        }
+    }
+
+    var dismissedRecommendationIDSet: Set<Int> {
+        Set(dismissedRecommendations.map(\.igdbID))
+    }
+
+    var dismissedRecommendationCanonicalTitles: Set<String> {
+        Set(dismissedRecommendations.map { IGDBGame.canonicalBaseTitle($0.title) }.filter { !$0.isEmpty })
+    }
+
+    func isRecommendationDismissed(igdbID: Int, title: String? = nil) -> Bool {
+        if dismissedRecommendationIDSet.contains(igdbID) { return true }
+        if let title, !title.isEmpty {
+            let canonical = IGDBGame.canonicalBaseTitle(title)
+            if !canonical.isEmpty && dismissedRecommendationCanonicalTitles.contains(canonical) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func dismissRecommendation(igdbID: Int, title: String, coverImageID: String? = nil) {
+        var next = dismissedRecommendations.filter { $0.igdbID != igdbID }
+        let entry = DismissedRecommendation(
+            igdbID: igdbID,
+            title: title,
+            coverImageID: coverImageID,
+            dismissedAt: Date()
+        )
+        next.insert(entry, at: 0)
+        if next.count > 500 {
+            next = Array(next.prefix(500))
+        }
+        dismissedRecommendations = next
+    }
+
+    func restoreDismissedRecommendation(igdbID: Int) {
+        let next = dismissedRecommendations.filter { $0.igdbID != igdbID }
+        if next.count != dismissedRecommendations.count {
+            dismissedRecommendations = next
+        }
+    }
+
+    func clearAllDismissedRecommendations() {
+        if !dismissedRecommendations.isEmpty {
+            dismissedRecommendations = []
+        }
+    }
+
     func setGoty(gameId: UUID?, forYear year: Int) {
         let yearKey = String(year)
         if let gameId = gameId {
@@ -377,6 +454,7 @@ final class ProfileStore: ObservableObject {
         self.gotyByYear = [:]
         self.wrappedGamesByYear = [:]
         self.wrappedOrderByYear = [:]
+        self.dismissedRecommendations = []
 
         loadProfile(for: ProfileManager.shared.activeProfileId)
 
@@ -445,6 +523,38 @@ final class ProfileStore: ObservableObject {
         self.gotyByYear = UserDefaults.standard.dictionary(forKey: currentKey(Keys.gotyByYear, profileId: profileId)) as? [String: String] ?? [:]
         self.wrappedGamesByYear = UserDefaults.standard.dictionary(forKey: currentKey(Keys.wrappedGamesByYear, profileId: profileId)) as? [String: [String]] ?? [:]
         self.wrappedOrderByYear = UserDefaults.standard.dictionary(forKey: currentKey(Keys.wrappedOrderByYear, profileId: profileId)) as? [String: [String]] ?? [:]
+        if let rawData = UserDefaults.standard.data(forKey: currentKey(Keys.dismissedRecommendations, profileId: profileId)),
+           let decoded = try? JSONDecoder().decode([DismissedRecommendation].self, from: rawData) {
+            self.dismissedRecommendations = decoded
+        } else if isPrimary,
+                  let legacyData = UserDefaults.standard.data(forKey: Keys.dismissedRecommendations),
+                  let decoded = try? JSONDecoder().decode([DismissedRecommendation].self, from: legacyData) {
+            self.dismissedRecommendations = decoded
+        } else {
+            self.dismissedRecommendations = []
+        }
+    }
+
+    private func mergeRemoteDismissedRecommendations(ids: [Int], titles: [String: String]?) {
+        let localByID = Dictionary(self.dismissedRecommendations.map { ($0.igdbID, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<Int>()
+        var merged: [DismissedRecommendation] = []
+        for id in ids where !seen.contains(id) {
+            seen.insert(id)
+            if let existing = localByID[id] {
+                merged.append(existing)
+            } else {
+                let title = titles?[String(id)] ?? "Spel #\(id)"
+                merged.append(DismissedRecommendation(
+                    igdbID: id,
+                    title: title,
+                    coverImageID: nil,
+                    dismissedAt: Date()
+                ))
+            }
+            if merged.count >= 500 { break }
+        }
+        self.dismissedRecommendations = merged
     }
 
     public func importAndSyncProfile(userId: UUID) async {
@@ -470,6 +580,9 @@ final class ProfileStore: ObservableObject {
                         if let gy = prefs.gotyByYear { self.gotyByYear = gy }
                         if let wg = prefs.wrappedGamesByYear { self.wrappedGamesByYear = wg }
                         if let wo = prefs.wrappedOrderByYear { self.wrappedOrderByYear = wo }
+                        if let dismissedIDs = prefs.dismissedRecommendationIDs {
+                            self.mergeRemoteDismissedRecommendations(ids: dismissedIDs, titles: prefs.dismissedRecommendationTitles)
+                        }
                     }
 
                     UserDefaults.standard.set(self.username, forKey: currentKey(Keys.username, profileId: userId))
@@ -487,6 +600,7 @@ final class ProfileStore: ObservableObject {
                     UserDefaults.standard.set(self.gotyByYear, forKey: currentKey(Keys.gotyByYear, profileId: userId))
                     UserDefaults.standard.set(self.wrappedGamesByYear, forKey: currentKey(Keys.wrappedGamesByYear, profileId: userId))
                     UserDefaults.standard.set(self.wrappedOrderByYear, forKey: currentKey(Keys.wrappedOrderByYear, profileId: userId))
+                    self.persistDismissedRecommendations(self.dismissedRecommendations, profileId: userId)
                     UserDefaults.standard.set(false, forKey: currentKey("profile.pendingSync", profileId: userId))
                     UserDefaults.standard.set(false, forKey: currentKey("profile.pendingSync"))
                     ProfileManager.shared.updateActiveProfile(name: self.username, avatarType: self.avatarType)
@@ -521,7 +635,12 @@ final class ProfileStore: ObservableObject {
             playstyle: Array(self.playstyle),
             gotyByYear: self.gotyByYear,
             wrappedGamesByYear: self.wrappedGamesByYear,
-            wrappedOrderByYear: self.wrappedOrderByYear
+            wrappedOrderByYear: self.wrappedOrderByYear,
+            dismissedRecommendationIDs: self.dismissedRecommendations.map(\.igdbID),
+            dismissedRecommendationTitles: Dictionary(
+                self.dismissedRecommendations.map { (String($0.igdbID), $0.title) },
+                uniquingKeysWith: { first, _ in first }
+            )
         )
     }
 
@@ -637,6 +756,10 @@ final class ProfileStore: ObservableObject {
                         if let wo = prefs.wrappedOrderByYear {
                             self.wrappedOrderByYear = wo
                             UserDefaults.standard.set(wo, forKey: currentKey(Keys.wrappedOrderByYear, profileId: userId))
+                        }
+                        if let dismissedIDs = prefs.dismissedRecommendationIDs {
+                            self.mergeRemoteDismissedRecommendations(ids: dismissedIDs, titles: prefs.dismissedRecommendationTitles)
+                            self.persistDismissedRecommendations(self.dismissedRecommendations, profileId: userId)
                         }
                     }
                 }

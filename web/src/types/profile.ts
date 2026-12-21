@@ -73,4 +73,6 @@ export interface UserProfile {
   gotyByYear?: Record<string, string>;
   wrappedGamesByYear?: Record<string, string[]>;
   wrappedOrderByYear?: Record<string, string[]>;
+  dismissedRecommendationIDs?: number[];
+  dismissedRecommendationTitles?: Record<string, string>;
 }

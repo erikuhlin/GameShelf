@@ -10,6 +10,7 @@ import SwiftUI
 struct GameWalkthroughSectionView: View {
     let game: Game
     let remoteIGDBID: Int?
+    var embedded: Bool = false
     let onUpdateGame: (Game) -> Void
 
     @AppStorage("gemini_api_key") private var geminiApiKey: String = ""
@@ -17,7 +18,7 @@ struct GameWalkthroughSectionView: View {
     @AppStorage("walkthrough_admin_mode") private var isAdminMode: Bool = true
 
     @State private var isCheckingSupabase = false
-    @State private var hasCheckedSupabase = false
+    @State private var checkedGameID: UUID? = nil
     @State private var isGeneratingAI = false
     @State private var aiErrorMessage: String? = nil
 
@@ -223,209 +224,35 @@ struct GameWalkthroughSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Rubrikrad ovanför kortet
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("Kapitel & uppdrag")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.primary)
+            if !embedded {
+                // Rubrikrad ovanför kortet
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Kapitel & uppdrag")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.primary)
 
-                if totalCount > 0 {
-                    Text("· \(completedCount) av \(totalCount)")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if totalCount > 0 {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            spoilerProtection.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: spoilerProtection ? "shield.fill" : "shield.slash")
-                                .font(.system(size: 11, weight: .bold))
-                            Text(spoilerProtection ? "Spoilerskydd PÅ" : "Spoilerskydd AV")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            spoilerProtection
-                                ? Color.orange.opacity(0.16)
-                                : Color(.tertiarySystemFill)
-                        )
-                        .foregroundStyle(spoilerProtection ? Color.orange : Color.secondary)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Menu {
-                        Button {
-                            showingManageSheet = true
-                        } label: {
-                            Label("Hantera lista...", systemImage: "list.bullet.rectangle")
-                        }
-
-                        Button {
-                            manualImportText = ""
-                            showingManualImportSheet = true
-                        } label: {
-                            Label("Klistra in ny lista", systemImage: "doc.on.clipboard")
-                        }
-
-                        Button {
-                            if geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                apiKeyDraft = ""
-                                showingAPIKeyPrompt = true
-                            } else {
-                                Task { await generateWithGeminiAI() }
-                            }
-                        } label: {
-                            Label("Hämta med AI", systemImage: "sparkles")
-                        }
-
-                        if isAdminMode {
-                            Section("Admin · Global mall") {
-                                Button {
-                                    Task { await publishCurrentAsOfficialTemplate() }
-                                } label: {
-                                    Label("Spara som officiell mall", systemImage: "checkmark.seal.fill")
-                                }
-
-                                if remoteTemplate != nil {
-                                    Button {
-                                        Task { await reloadFromOfficialTemplate() }
-                                    } label: {
-                                        Label("Hämta global mall på nytt", systemImage: "arrow.down.circle")
-                                    }
-                                }
-                            }
-                        }
-
-                        Divider()
-
-                        Button {
-                            isAdminMode.toggle()
-                        } label: {
-                            Label(
-                                isAdminMode ? "Admin-läge: PÅ" : "Admin-läge: AV",
-                                systemImage: isAdminMode ? "person.badge.key.fill" : "person.badge.key"
-                            )
-                        }
-
-                        Button(role: .destructive) {
-                            showingClearConfirmation = true
-                        } label: {
-                            Label("Börja om från början", systemImage: "arrow.counterclockwise")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 18))
+                    if totalCount > 0 {
+                        Text("· \(completedCount) av \(totalCount)")
+                            .font(.headline.weight(.semibold))
                             .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if totalCount > 0 {
+                        walkthroughControlsRow
                     }
                 }
             }
 
-            // Huvudkort
-            VStack(alignment: .leading, spacing: 14) {
-                // Röd progressbar i toppen av kortet
-                if totalCount > 0 {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color(.tertiarySystemFill))
-                                .frame(height: 7)
-
-                            let ratio = CGFloat(Double(completedCount) / Double(totalCount))
-                            let fillWidth = max(7, geo.size.width * ratio)
-                            Capsule()
-                                .fill(Color.red)
-                                .frame(width: fillWidth, height: 7)
-                        }
-                    }
-                    .frame(height: 7)
-                    .padding(.top, 2)
-                }
-
-                if isCheckingSupabase && totalCount == 0 {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Kontrollerar verifierad kapitellista...")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 8)
-                } else if totalCount == 0 {
-                    emptyStateView
-                } else {
-                    // Grupp 1: HUVUDUPPDRAG (med akt-hantering & spoilerskydd)
-                    if !mainQuests.isEmpty {
-                        mainQuestsSection
-                    }
-
-                    // Grupp 2: SIDOUUPPDRAG
-                    if !sideQuests.isEmpty {
-                        questGroupSection(
-                            title: "SIDOUUPPDRAG",
-                            items: sideQuests,
-                            isExpanded: isSideQuestsExpanded,
-                            onToggleExpand: {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                                    isSideQuestsExpanded.toggle()
-                                }
-                            }
-                        )
-                    }
-
-                    // Grupp 3: EGNA MÅL
-                    if !personalGoals.isEmpty {
-                        questGroupSection(
-                            title: "EGNA MÅL",
-                            items: personalGoals,
-                            isExpanded: isPersonalGoalsExpanded,
-                            onToggleExpand: {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                                    isPersonalGoalsExpanded.toggle()
-                                }
-                            }
-                        )
-                    }
-                }
-
-                // Avgränsare och bottenåtgärd
-                Divider()
-                    .opacity(0.4)
-                    .padding(.top, 2)
-
-                HStack(spacing: 10) {
-                    Button {
-                        newStepTitle = ""
-                        selectedCategory = .main
-                        showingAddModal = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus")
-                                .font(.subheadline.bold())
-                            Text("Lägg till kapitel eller uppdrag")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .foregroundStyle(Color.red)
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer(minLength: 4)
-
-                    if isAdminMode && !(mainQuests.isEmpty && sideQuests.isEmpty) {
-                        adminTemplateStatusControl
-                    }
-                }
+            if embedded {
+                walkthroughCardContent
+            } else {
+                walkthroughCardContent
+                    .padding(16)
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
-            .padding(16)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
             if let banner = adminStatusBanner {
                 HStack(spacing: 6) {
@@ -475,6 +302,200 @@ struct GameWalkthroughSectionView: View {
         }
         .sheet(isPresented: $showingAPIKeyPrompt) {
             apiKeySheet
+        }
+    }
+
+    private var walkthroughControlsRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    spoilerProtection.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: spoilerProtection ? "shield.fill" : "shield.slash")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(spoilerProtection ? "Spoilerskydd PÅ" : "Spoilerskydd AV")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    spoilerProtection
+                        ? Color.orange.opacity(0.16)
+                        : Color(.tertiarySystemFill)
+                )
+                .foregroundStyle(spoilerProtection ? Color.orange : Color.secondary)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                Button {
+                    showingManageSheet = true
+                } label: {
+                    Label("Hantera lista...", systemImage: "list.bullet.rectangle")
+                }
+
+                Button {
+                    manualImportText = ""
+                    showingManualImportSheet = true
+                } label: {
+                    Label("Klistra in ny lista", systemImage: "doc.on.clipboard")
+                }
+
+                Button {
+                    if geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        apiKeyDraft = ""
+                        showingAPIKeyPrompt = true
+                    } else {
+                        Task { await generateWithGeminiAI() }
+                    }
+                } label: {
+                    Label("Hämta med AI", systemImage: "sparkles")
+                }
+
+                if isAdminMode {
+                    Section("Admin · Global mall") {
+                        Button {
+                            Task { await publishCurrentAsOfficialTemplate() }
+                        } label: {
+                            Label("Spara som officiell mall", systemImage: "checkmark.seal.fill")
+                        }
+
+                        if remoteTemplate != nil {
+                            Button {
+                                Task { await reloadFromOfficialTemplate() }
+                            } label: {
+                                Label("Hämta global mall på nytt", systemImage: "arrow.down.circle")
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    isAdminMode.toggle()
+                } label: {
+                    Label(
+                        isAdminMode ? "Admin-läge: PÅ" : "Admin-läge: AV",
+                        systemImage: isAdminMode ? "person.badge.key.fill" : "person.badge.key"
+                    )
+                }
+
+                Button(role: .destructive) {
+                    showingClearConfirmation = true
+                } label: {
+                    Label("Börja om från början", systemImage: "arrow.counterclockwise")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var walkthroughCardContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if embedded && totalCount > 0 {
+                HStack(spacing: 8) {
+                    Text("\(completedCount) av \(totalCount) klara")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Spacer(minLength: 4)
+
+                    walkthroughControlsRow
+                }
+            }
+
+            // Röd progressbar i toppen av kortet
+            if totalCount > 0 {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color(.tertiarySystemFill))
+                            .frame(height: 7)
+
+                        let ratio = CGFloat(Double(completedCount) / Double(totalCount))
+                        let fillWidth = max(7, geo.size.width * ratio)
+                        Capsule()
+                            .fill(Color.red)
+                            .frame(width: fillWidth, height: 7)
+                    }
+                }
+                .frame(height: 7)
+                .padding(.top, 2)
+            }
+
+            if totalCount == 0 {
+                emptyStateView
+            } else {
+                // Grupp 1: HUVUDUPPDRAG (med akt-hantering & spoilerskydd)
+                if !mainQuests.isEmpty {
+                    mainQuestsSection
+                }
+
+                // Grupp 2: SIDOUUPPDRAG
+                if !sideQuests.isEmpty {
+                    questGroupSection(
+                        title: "SIDOUUPPDRAG",
+                        items: sideQuests,
+                        isExpanded: isSideQuestsExpanded,
+                        onToggleExpand: {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                isSideQuestsExpanded.toggle()
+                            }
+                        }
+                    )
+                }
+
+                // Grupp 3: EGNA MÅL
+                if !personalGoals.isEmpty {
+                    questGroupSection(
+                        title: "EGNA MÅL",
+                        items: personalGoals,
+                        isExpanded: isPersonalGoalsExpanded,
+                        onToggleExpand: {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                isPersonalGoalsExpanded.toggle()
+                            }
+                        }
+                    )
+                }
+            }
+
+            // Avgränsare och bottenåtgärd (döljs i tom-vy när + Eget mål visas inline)
+            if totalCount > 0 {
+                Divider()
+                    .opacity(0.4)
+                    .padding(.top, 2)
+
+                HStack(spacing: 10) {
+                    Button {
+                        newStepTitle = ""
+                        selectedCategory = .main
+                        showingAddModal = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus")
+                                .font(.subheadline.bold())
+                            Text("Lägg till kapitel eller uppdrag")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(Color.red)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 4)
+
+                    if isAdminMode && !(mainQuests.isEmpty && sideQuests.isEmpty) {
+                        adminTemplateStatusControl
+                    }
+                }
+            }
         }
     }
 
@@ -951,9 +972,38 @@ struct GameWalkthroughSectionView: View {
 
     private var emptyStateView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Ingen kapitellista inlagd än för detta spel.")
-                .font(.subheadline)
+            Text("Valfritt — bocka av kapitel steg för steg med spoilerskydd.")
+                .font(.caption)
                 .foregroundStyle(.secondary)
+
+            if isCheckingSupabase && remoteTemplate == nil {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Kollar om färdig lista finns...")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            if let template = remoteTemplate {
+                Button {
+                    applyRemoteTemplate(template)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "book.fill")
+                            .font(.caption.bold())
+                        Text("Hämta färdig lista (\(template.items.count) steg)")
+                            .font(.caption.bold())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Color.red)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
 
             HStack(spacing: 8) {
                 Button {
@@ -964,23 +1014,26 @@ struct GameWalkthroughSectionView: View {
                         Task { await generateWithGeminiAI() }
                     }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         if isGeneratingAI {
                             ProgressView()
                                 .controlSize(.mini)
-                                .tint(.white)
+                                .tint(remoteTemplate == nil ? .white : .primary)
                         } else {
                             Image(systemName: "sparkles")
-                                .font(.caption.bold())
+                                .font(.caption2.bold())
                         }
-                        Text(isGeneratingAI ? "Skapar 1:1-guide..." : "Hämta med AI")
-                            .font(.caption.bold())
+                        Text(isGeneratingAI ? "Skapar..." : "Hämta med AI")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(Color.red)
-                    .foregroundStyle(.white)
-                    .clipShape(Capsule())
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 6)
+                    .background(remoteTemplate == nil ? Color.red : Color(.tertiarySystemFill))
+                    .foregroundStyle(remoteTemplate == nil ? Color.white : Color.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .disabled(isGeneratingAI)
                 .buttonStyle(.plain)
@@ -989,22 +1042,47 @@ struct GameWalkthroughSectionView: View {
                     manualImportText = ""
                     showingManualImportSheet = true
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "doc.on.clipboard")
-                            .font(.caption.bold())
+                            .font(.caption2.bold())
                         Text("Klistra in")
-                            .font(.caption.bold())
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 6)
                     .background(Color(.tertiarySystemFill))
                     .foregroundStyle(.primary)
-                    .clipShape(Capsule())
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    newStepTitle = ""
+                    selectedCategory = .goal
+                    showingAddModal = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.caption2.bold())
+                        Text("Eget mål")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 6)
+                    .background(Color(.tertiarySystemFill))
+                    .foregroundStyle(.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     // MARK: - Add Chapter or Quest Sheet
@@ -1579,46 +1657,33 @@ struct GameWalkthroughSectionView: View {
     private func clearAllTodos() {
         var copy = game
         copy.todos = []
-        copy.progressNote = nil
         copy.noteUpdatedAt = Date()
         onUpdateGame(copy)
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
     }
 
     private func syncProgress(for copy: inout Game) {
-        let all = copy.todos
-        if all.isEmpty {
-            copy.progressNote = nil
-            return
-        }
-        if copy.status == .playing {
-            let done = all.filter(\.isDone).count
-            let ratio = Double(done) / Double(all.count)
-            if ratio < 0.25 {
-                copy.storyProgress = .justStarted
-            } else if ratio < 0.75 {
-                copy.storyProgress = .midway
-            } else {
-                copy.storyProgress = .nearEnd
-            }
-            if let next = all.first(where: { !$0.isDone }) {
-                copy.progressNote = next.title
-                copy.noteUpdatedAt = Date()
-            } else {
-                copy.progressNote = "Alla uppdrag klara"
-            }
-        }
+        // Behåll noteUpdatedAt uppdaterad för offline-merge, utan att skriva över användarens procent eller anteckningar.
+        copy.noteUpdatedAt = Date()
+    }
+
+    private func applyRemoteTemplate(_ template: GameWalkthroughTemplate) {
+        var copy = game
+        copy.todos = template.toTodoItems() + personalGoals
+        copy.noteUpdatedAt = Date()
+        onUpdateGame(copy)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
     private func autoLoadWalkthroughIfNeeded() async {
-        guard !hasCheckedSupabase else { return }
-        hasCheckedSupabase = true
+        guard checkedGameID != game.id else { return }
+        checkedGameID = game.id
+        remoteTemplate = nil
 
         isCheckingSupabase = true
         defer { isCheckingSupabase = false }
 
         // 1. Kolla först om user_games i Supabase har uppdaterad progress/todos (t.ex. avbockad på webben)
-        var currentHasTodos = totalCount > 0
         if let remoteGame = try? await SupabaseSyncService.shared.fetchRemoteGame(id: game.id),
            !remoteGame.todos.isEmpty {
             let shouldAdoptRemote: Bool
@@ -1642,21 +1707,14 @@ struct GameWalkthroughSectionView: View {
                 copy.progressNote = remoteGame.progressNote ?? copy.progressNote
                 copy.noteUpdatedAt = remoteGame.noteUpdatedAt ?? copy.noteUpdatedAt
                 onUpdateGame(copy)
-                currentHasTodos = true
             }
         }
 
-        // 2. Hämta ev. global walkthrough-mall (och autoladda endast om spelet fortfarande helt saknar todos)
+        // 2. Kolla tyst om en global walkthrough-mall finns (ladda INTE in automatiskt)
         let targetId = game.igdbID ?? remoteIGDBID ?? abs(game.title.hashValue)
         if let template = try? await SupabaseSyncService.shared.fetchWalkthroughTemplate(igdbId: targetId, title: game.title),
            !template.items.isEmpty {
             remoteTemplate = template
-            if !currentHasTodos && totalCount == 0 {
-                var copy = game
-                let generated = template.toTodoItems()
-                copy.todos = generated + personalGoals
-                onUpdateGame(copy)
-            }
         }
     }
 

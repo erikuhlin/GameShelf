@@ -469,7 +469,7 @@ actor SupabaseSyncService {
         }
 
         let (data, response) = try await session.data(for: request)
-        guard var httpResponse = response as? HTTPURLResponse else {
+        guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
 

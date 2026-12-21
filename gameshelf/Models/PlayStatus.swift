@@ -8,7 +8,7 @@
 import SwiftUI
 
 // MARK: - Game Play Type
-enum GamePlayType: String, CaseIterable, Codable, Identifiable, Sendable {
+nonisolated enum GamePlayType: String, CaseIterable, Codable, Identifiable, Sendable {
     case singlePlayer = "singlePlayer"
     case multiplayer = "multiplayer"
     case coOp = "coOp"
@@ -53,7 +53,7 @@ enum GamePlayType: String, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 // MARK: - Play Priority (Next Up)
-enum PlayPriority: String, CaseIterable, Codable, Identifiable, Sendable {
+nonisolated enum PlayPriority: String, CaseIterable, Codable, Identifiable, Sendable {
     case none = "none"
     case low = "low"
     case normal = "normal"
@@ -101,7 +101,7 @@ enum PlayPriority: String, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 // MARK: - User Play Status
-enum PlayStatus: String, CaseIterable, Codable, Identifiable, Sendable {
+nonisolated enum PlayStatus: String, CaseIterable, Codable, Identifiable, Sendable {
     case notStarted = "notStarted"
     case playing = "playing"
     case paused = "paused"

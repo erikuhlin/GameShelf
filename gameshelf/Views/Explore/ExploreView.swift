@@ -661,13 +661,8 @@ struct ExploreView: View {
 
         let story = game.storyProgress
         let storyRatio: Double? = {
-            guard let s = story else { return nil }
-            switch s {
-            case .justStarted: return 0.20
-            case .midway: return 0.50
-            case .nearEnd: return 0.80
-            case .completed: return 1.0
-            }
+            guard let s = story, s.percentage > 0 else { return nil }
+            return Double(s.percentage) / 100.0
         }()
 
         // 1. Kapitel & uppdrag har högsta prioritet för faktisk framsteg
@@ -680,11 +675,11 @@ struct ExploreView: View {
             )
         }
 
-        // 2. Story progress etapp ("Precis börjat", "Halvvägs", "Snart klar")
-        if let s = story {
+        // 2. Story progress procent ("45 % av storyn")
+        if let s = story, s.percentage > 0 {
             return HeroProgress(
                 icon: "flag.fill",
-                text: s.rawValue,
+                text: "\(s.percentage) % av storyn",
                 ratio: storyRatio
             )
         }

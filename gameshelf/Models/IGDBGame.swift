@@ -495,7 +495,7 @@ struct IGDBAgeRating: Decodable, Identifiable, Sendable {
     }
 }
 
-struct IGDBTimeToBeat: Decodable, Sendable {
+nonisolated struct IGDBTimeToBeat: Decodable, Sendable {
     let id: Int?
     let gameId: Int?
     let hastily: Int?
@@ -525,19 +525,19 @@ struct IGDBTimeToBeat: Decodable, Sendable {
         return Int(round(Double(completely) / 3600.0))
     }
 
-    nonisolated var mainStoryFormatted: String {
+    var mainStoryFormatted: String {
         formatSeconds(hastily)
     }
 
-    nonisolated var mainExtraFormatted: String {
+    var mainExtraFormatted: String {
         formatSeconds(normally)
     }
 
-    nonisolated var completionistFormatted: String {
+    var completionistFormatted: String {
         formatSeconds(completely)
     }
 
-    nonisolated private func formatSeconds(_ seconds: Int?) -> String {
+    private func formatSeconds(_ seconds: Int?) -> String {
         guard let seconds = seconds, seconds > 0 else { return "—" }
         let hours = Int(round(Double(seconds) / 3600.0))
         if hours == 0 {

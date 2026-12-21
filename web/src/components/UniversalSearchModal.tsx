@@ -532,7 +532,7 @@ export function UniversalSearchModal({
       gameObj.is_backlog = false;
       gameObj.completed_year = completedYear;
       gameObj.completed_date = completedYear === new Date().getFullYear() ? new Date().toISOString() : null;
-      gameObj.story_progress = 'completed';
+      gameObj.story_progress = '100%';
     } else if (choice === 'abandoned') {
       gameObj.status = 'abandoned';
       gameObj.is_owned = true;

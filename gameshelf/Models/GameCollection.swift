@@ -7,7 +7,7 @@
 
 import Foundation
 
-struct GameCollection: Identifiable, Hashable, Codable, Sendable {
+nonisolated struct GameCollection: Identifiable, Hashable, Codable, Sendable {
     var id: UUID = UUID()
     var name: String
     var emoji: String? = nil
@@ -47,7 +47,7 @@ struct GameCollection: Identifiable, Hashable, Codable, Sendable {
         return name
     }
 
-    nonisolated init(
+    init(
         id: UUID = UUID(),
         name: String,
         emoji: String? = nil,

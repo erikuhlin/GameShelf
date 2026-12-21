@@ -32,6 +32,7 @@ import { CompanyModal } from '@/components/CompanyModal';
 import { YearWrappedModal } from '@/components/YearWrappedModal';
 import { GamingGoalModal } from '@/components/GamingGoalModal';
 import { GamingGoalEngine } from '@/lib/gamingGoalEngine';
+import { parseStoryProgressPercent } from '@/lib/storyProgress';
 import { UserProfile } from '@/types/profile';
 import { loadUserProfile, saveUserProfile, DEFAULT_PROFILE, isGotySeason } from '@/lib/profileStore';
 import { StatusBadge } from '@/components/StatusBadge';
@@ -1274,7 +1275,7 @@ export default function HomePage() {
           ? gameToAdd.completed_date || new Date().toISOString()
           : null,
       story_progress:
-        finalStatus === 'completed' ? 'completed' : gameToAdd.story_progress || null,
+        finalStatus === 'completed' ? '100%' : gameToAdd.story_progress || null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -1366,7 +1367,7 @@ export default function HomePage() {
               currentGame?.completed_year === new Date().getFullYear()
                 ? (currentGame?.completed_date || new Date().toISOString())
                 : (currentGame?.completed_year ? currentGame?.completed_date ?? null : null),
-            story_progress: 'completed',
+            story_progress: '100%',
           }
         : {
             completed_year: null,
@@ -2269,9 +2270,9 @@ export default function HomePage() {
                                 )}
                                 %)
                               </span>
-                            ) : game.story_progress ? (
+                            ) : parseStoryProgressPercent(game.story_progress) ? (
                               <span className="text-amber-400 font-medium text-[10px]">
-                                {game.story_progress}
+                                {parseStoryProgressPercent(game.story_progress)}% av storyn
                               </span>
                             ) : (
                               <span>

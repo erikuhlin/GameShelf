@@ -7,7 +7,7 @@
 
 import Foundation
 
-struct GameTodoItem: Identifiable, Hashable, Codable, Sendable {
+nonisolated struct GameTodoItem: Identifiable, Hashable, Codable, Sendable {
     var id = UUID()
     var title: String
     var isDone: Bool = false
@@ -20,7 +20,7 @@ struct GameTodoItem: Identifiable, Hashable, Codable, Sendable {
         case id, title, isDone, order, chapterGroup, description, isOptional
     }
 
-    nonisolated init(
+    init(
         id: UUID = UUID(),
         title: String,
         isDone: Bool = false,
@@ -54,7 +54,7 @@ struct GameTodoItem: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-struct GameWalkthroughTemplateItem: Codable, Hashable, Sendable {
+nonisolated struct GameWalkthroughTemplateItem: Codable, Hashable, Sendable {
     var id: String
     var title: String
     var order: Int
@@ -63,7 +63,7 @@ struct GameWalkthroughTemplateItem: Codable, Hashable, Sendable {
     var isOptional: Bool?
 }
 
-struct GameWalkthroughTemplate: Codable, Hashable, Sendable {
+nonisolated struct GameWalkthroughTemplate: Codable, Hashable, Sendable {
     var igdbId: Int
     var title: String
     var normalizedTitle: String
@@ -88,12 +88,12 @@ struct GameWalkthroughTemplate: Codable, Hashable, Sendable {
         case sourceUrl = "source_url"
     }
 
-    nonisolated var isAdminVerified: Bool {
+    var isAdminVerified: Bool {
         let lower = source.lowercased()
         return lower.contains("admin") || lower.contains("verifierad") || lower.contains("curated") || lower.contains("ign")
     }
 
-    nonisolated func toTodoItems() -> [GameTodoItem] {
+    func toTodoItems() -> [GameTodoItem] {
         items.enumerated().map { idx, item in
             GameTodoItem(
                 id: UUID(),
@@ -107,7 +107,7 @@ struct GameWalkthroughTemplate: Codable, Hashable, Sendable {
         }
     }
 
-    nonisolated static func fromTodos(
+    static func fromTodos(
         todos: [GameTodoItem],
         igdbId: Int,
         title: String,
@@ -150,7 +150,7 @@ struct GameWalkthroughTemplate: Codable, Hashable, Sendable {
         )
     }
 
-    nonisolated static func normalizeTitle(_ rawTitle: String) -> String {
+    static func normalizeTitle(_ rawTitle: String) -> String {
         let folded = rawTitle
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .lowercased()
@@ -171,22 +171,53 @@ struct GameWalkthroughTemplate: Codable, Hashable, Sendable {
     }
 }
 
-enum GameStoryProgress: String, Codable, CaseIterable, Identifiable, Sendable {
-    case justStarted = "Precis börjat"
-    case midway = "Mitt i det"
-    case nearEnd = "Närmar mig slutet"
-    case completed = "Klar"
+nonisolated struct GameStoryProgress: Hashable, Codable, Sendable {
+    let percentage: Int
 
-    var id: String { rawValue }
+    static let justStarted = GameStoryProgress(percentage: 15)
+    static let midway = GameStoryProgress(percentage: 50)
+    static let nearEnd = GameStoryProgress(percentage: 85)
+    static let completed = GameStoryProgress(percentage: 100)
 
-    nonisolated static func fromAnyString(_ raw: String?) -> GameStoryProgress? {
+    init(percentage: Int) {
+        self.percentage = max(0, min(100, percentage))
+    }
+
+    var rawValue: String {
+        "\(percentage)%"
+    }
+
+    var isCompleted: Bool {
+        percentage >= 100
+    }
+
+    var stageLabel: String {
+        switch percentage {
+        case 0:
+            return "Ej angivet"
+        case 1..<25:
+            return "Precis börjat"
+        case 25..<65:
+            return "Mitt i spelet"
+        case 65..<100:
+            return "Närmar sig slutet"
+        default:
+            return "Klar"
+        }
+    }
+
+    static func fromAnyString(_ raw: String?) -> GameStoryProgress? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
-        if let exact = GameStoryProgress(rawValue: trimmed) {
-            return exact
+        let stripped = trimmed
+            .replacingOccurrences(of: "%", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let num = Int(stripped) {
+            return num > 0 ? GameStoryProgress(percentage: num) : nil
         }
-        switch trimmed.lowercased() {
+        let lower = trimmed.lowercased()
+        switch lower {
         case "juststarted", "precis börjat":
             return .justStarted
         case "midway", "mitt i det", "halvvägs":
@@ -196,12 +227,42 @@ enum GameStoryProgress: String, Codable, CaseIterable, Identifiable, Sendable {
         case "completed", "klar", "klart":
             return .completed
         default:
+            if lower.contains("akt 3") || lower.contains("act 3") || lower.contains("slutet") {
+                return GameStoryProgress(percentage: 75)
+            }
+            if lower.contains("akt 2") || lower.contains("act 2") {
+                return GameStoryProgress(percentage: 50)
+            }
+            if lower.contains("akt 1") || lower.contains("act 1") || lower.contains("början") {
+                return GameStoryProgress(percentage: 25)
+            }
             return nil
         }
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let intVal = try? container.decode(Int.self) {
+            guard intVal > 0 else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Story progress percentage of 0 represents unset")
+            }
+            self.percentage = max(0, min(100, intVal))
+            return
+        }
+        let raw = try container.decode(String.self)
+        guard let parsed = GameStoryProgress.fromAnyString(raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unrecognized story progress value: \(raw)")
+        }
+        self.percentage = parsed.percentage
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
-struct Game: Identifiable, Hashable, Codable, Sendable {
+nonisolated struct Game: Identifiable, Hashable, Codable, Sendable {
     var id = UUID()
     var title: String
     var platforms: [String]      // changed from String to list
@@ -314,7 +375,7 @@ struct Game: Identifiable, Hashable, Codable, Sendable {
     }
 
     // MARK: - Rating Normalization
-    nonisolated static func normalizeIgdbRating(_ val: Double?) -> Double? {
+    static func normalizeIgdbRating(_ val: Double?) -> Double? {
         guard let num = val, num > 0 else { return nil }
         // Om värdet är > 10 har det sparats på en 0-100 skala (t.ex. 84.5 -> 8.5)
         if num > 10.0 {
@@ -330,7 +391,7 @@ struct Game: Identifiable, Hashable, Codable, Sendable {
     }
 
     // MARK: - Play Type Inferens
-    nonisolated static func inferPlayTypes(genres: [String], title: String, gameModes: [String]? = nil) -> [GamePlayType] {
+    static func inferPlayTypes(genres: [String], title: String, gameModes: [String]? = nil) -> [GamePlayType] {
         var types: Set<GamePlayType> = []
 
         let allModes = (gameModes ?? []).map { $0.lowercased() }
@@ -410,7 +471,7 @@ struct Game: Identifiable, Hashable, Codable, Sendable {
         case hoursPlayed, progressNote, noteUpdatedAt
     }
 
-    nonisolated init(
+    init(
         id: UUID = UUID(),
         title: String,
         platforms: [String],
@@ -595,7 +656,7 @@ struct Game: Identifiable, Hashable, Codable, Sendable {
 // MARK: - Date Helpers
 extension Date {
     /// Kollar om ett datum är ett platshållardatum (t.ex. 31 december som IGDB sätter för spel med endast känt år eller kvartal)
-    var isYearPlaceholderDate: Bool {
+    nonisolated var isYearPlaceholderDate: Bool {
         var calUTC = Calendar(identifier: .gregorian)
         calUTC.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
         let compsUTC = calUTC.dateComponents([.month, .day], from: self)

@@ -262,7 +262,7 @@ struct gameshelfTests {
         #expect(SupabaseDateParser.parse("inte ett datum") == nil)
     }
 
-    @Test func priceWatcherTitleMatchPreventsFalsePositives() {
+    @MainActor @Test func priceWatcherTitleMatchPreventsFalsePositives() {
         // Skapa testbara fall för titlar
         let p = PriceWatcherService.shared
 
@@ -496,6 +496,50 @@ struct gameshelfTests {
             #expect(clearedObj["progress_note"] is NSNull)
             #expect((clearedObj["platforms"] as? [Any])?.isEmpty == true)
         }
+    }
+
+    @Test func storyProgressCodableAndLegacyParsingWorks() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let pct = GameStoryProgress(percentage: 42)
+        #expect(pct.rawValue == "42%")
+        #expect(pct.stageLabel == "Mitt i spelet")
+        #expect(pct.isCompleted == false)
+
+        let encoded = try encoder.encode(pct)
+        let encodedString = String(data: encoded, encoding: .utf8)
+        #expect(encodedString == "\"42%\"")
+
+        let decodedFromString = try decoder.decode(GameStoryProgress.self, from: Data("\"42%\"".utf8))
+        #expect(decodedFromString == pct)
+
+        let decodedFromInt = try decoder.decode(GameStoryProgress.self, from: Data("42".utf8))
+        #expect(decodedFromInt == pct)
+
+        #expect(GameStoryProgress(percentage: 150).percentage == 100)
+        #expect(GameStoryProgress(percentage: -5).percentage == 0)
+        #expect(GameStoryProgress.fromAnyString("0%") == nil)
+        #expect(GameStoryProgress.fromAnyString("Precis börjat")?.percentage == 15)
+        #expect(GameStoryProgress.fromAnyString("midway")?.percentage == 50)
+        #expect(GameStoryProgress.fromAnyString("nearEnd")?.percentage == 85)
+        #expect(GameStoryProgress.fromAnyString("completed")?.percentage == 100)
+        #expect(GameStoryProgress.fromAnyString("completed")?.isCompleted == true)
+
+        let gameWithPercent = Game(
+            title: "Percent Game",
+            platforms: ["PlayStation 5"],
+            releaseYear: 2025,
+            genres: ["Action"],
+            developers: ["Studio"],
+            status: .playing,
+            rating: nil,
+            coverURL: nil,
+            storyProgress: GameStoryProgress(percentage: 68)
+        )
+        let progressInfo = GamingGoalEngine.calculateProgress(for: gameWithPercent)
+        #expect(progressInfo.hasTasks == false)
+        #expect(progressInfo.percentage == 68)
     }
 }
 

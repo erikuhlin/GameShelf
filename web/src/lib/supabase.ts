@@ -11,6 +11,11 @@ import {
   META_REGEX,
 } from './gamePayload';
 
+import {
+  parseStoryProgressPercent,
+  formatStoryProgressValue,
+} from './storyProgress';
+
 export * from './gamePayload';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'http://127.0.0.1:54321';
@@ -28,14 +33,10 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   },
 });
 
-function normalizeStoryProgress(raw: any, isCompleted: boolean): any {
-  if (!raw) return isCompleted ? 'completed' : null;
-  const s = String(raw).trim().toLowerCase();
-  if (s === 'juststarted' || s === 'precis börjat') return 'justStarted';
-  if (s === 'midway' || s === 'mitt i det' || s === 'halvvägs') return 'midway';
-  if (s === 'nearend' || s === 'närmar mig slutet' || s === 'snart klar') return 'nearEnd';
-  if (s === 'completed' || s === 'klar' || s === 'klart') return 'completed';
-  return raw;
+function normalizeStoryProgress(raw: any, isCompleted: boolean): string | null {
+  const pct = parseStoryProgressPercent(raw);
+  if (pct !== null) return formatStoryProgressValue(pct);
+  return isCompleted ? '100%' : null;
 }
 
 let useCoreUserGamesSchemaOnly = false;

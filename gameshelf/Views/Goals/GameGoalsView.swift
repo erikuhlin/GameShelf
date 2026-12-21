@@ -799,8 +799,13 @@ struct ActiveGameProgressCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
             }
+        } else if !progress.hasTasks && progress.percentage > 0 {
+            Text("Main story · \(progress.percentage) %")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
         } else if !progress.hasTasks {
-            Text("Lägg till kapitel & uppdrag ›")
+            Text("Uppdatera framsteg ›")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.red)
         }
@@ -836,6 +841,12 @@ struct ActiveGameProgressCard: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
+        } else if progress.percentage > 0 {
+            let estSuffix = game.estimatedHours.flatMap { $0 > 0 ? " · ~ \($0) tim" : nil } ?? ""
+            Text("Main story · \(progress.percentage) %\(estSuffix)")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
         } else if let est = game.estimatedHours, est > 0 {
             Text("Uppskattad tid: ~\(est) tim")
                 .font(.subheadline)

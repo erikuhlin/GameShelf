@@ -1,6 +1,6 @@
 import Foundation
 
-public struct MetacriticPlatformScore: Codable, Identifiable, Sendable {
+public nonisolated struct MetacriticPlatformScore: Codable, Identifiable, Sendable {
     public var id: String { slug.isEmpty ? name : slug }
     public let name: String
     public let slug: String
@@ -8,7 +8,7 @@ public struct MetacriticPlatformScore: Codable, Identifiable, Sendable {
     public let reviewCount: Int?
     public let isLeadPlatform: Bool
     
-    public nonisolated init(
+    public init(
         name: String,
         slug: String,
         score: Int? = nil,
@@ -23,7 +23,7 @@ public struct MetacriticPlatformScore: Codable, Identifiable, Sendable {
     }
 }
 
-public struct MetacriticGameData: Codable, Sendable {
+public nonisolated struct MetacriticGameData: Codable, Sendable {
     public let found: Bool
     public let title: String?
     public let slug: String?
@@ -34,7 +34,7 @@ public struct MetacriticGameData: Codable, Sendable {
     public let sentiment: String?
     public let platforms: [MetacriticPlatformScore]?
     
-    public nonisolated init(
+    public init(
         found: Bool = false,
         title: String? = nil,
         slug: String? = nil,
@@ -96,7 +96,7 @@ public struct MetacriticGameData: Codable, Sendable {
     }
 }
 
-private final class MetacriticCacheBox: @unchecked Sendable {
+private nonisolated final class MetacriticCacheBox: @unchecked Sendable {
     let data: MetacriticGameData
     let fetchedAt: Date
     init(data: MetacriticGameData) {

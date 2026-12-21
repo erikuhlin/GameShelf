@@ -4,6 +4,7 @@ import React from 'react';
 import { Game } from '@/types/game';
 import { StatusBadge } from './StatusBadge';
 import { isMultiplayerOrOngoing } from '@/lib/statusHelper';
+import { GamingGoalEngine } from '@/lib/gamingGoalEngine';
 import { Star, Gamepad, Flame } from 'lucide-react';
 import { GameDeal, normalizeTitle } from '@/services/priceWatcherService';
 
@@ -46,8 +47,7 @@ export function ShelfView({ games, onSelectGame, dealsMap }: ShelfViewProps) {
           <div className="relative">
             <div className="flex items-start gap-3.5 sm:gap-5 overflow-x-auto pb-4 pt-4 sm:pt-6 px-2 sm:px-4 scrollbar-none">
               {rowGames.map((game) => {
-                const completedTodos = game.todos?.filter((t) => t.isDone).length || 0;
-                const totalTodos = game.todos?.length || 0;
+                const progressPct = GamingGoalEngine.calculateProgress(game).percentage;
 
                 return (
                 <div
@@ -100,7 +100,7 @@ export function ShelfView({ games, onSelectGame, dealsMap }: ShelfViewProps) {
                     ) : null}
 
                     {/* Tunn progressbar längst ned på omslaget för singleplayer med progress > 0 % (döljs för klara spel) */}
-                    {!isMultiplayerOrOngoing(game) && game.status !== 'completed' && totalTodos > 0 && completedTodos > 0 && (
+                    {!isMultiplayerOrOngoing(game) && game.status !== 'completed' && progressPct > 0 && (
                       <div className="absolute bottom-0 left-0 right-0 h-[3.5px] bg-black/60 overflow-hidden z-10">
                         <div
                           className={`h-full transition-all duration-300 ${
@@ -110,7 +110,7 @@ export function ShelfView({ games, onSelectGame, dealsMap }: ShelfViewProps) {
                               ? 'bg-emerald-500'
                               : 'bg-blue-500'
                           }`}
-                          style={{ width: `${Math.min(100, Math.max(4, Math.round((completedTodos / totalTodos) * 100)))}%` }}
+                          style={{ width: `${Math.min(100, Math.max(4, progressPct))}%` }}
                         />
                       </div>
                     )}

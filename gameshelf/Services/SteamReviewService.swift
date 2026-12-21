@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SteamReviewAuthor: Codable, Sendable {
+public nonisolated struct SteamReviewAuthor: Codable, Sendable {
     public let steamid: String?
     public let playtimeForever: Int? // I minuter
     public let playtimeAtReview: Int?
@@ -25,7 +25,7 @@ public struct SteamReviewAuthor: Codable, Sendable {
     }
 }
 
-public struct SteamReviewItem: Codable, Identifiable, Sendable {
+public nonisolated struct SteamReviewItem: Codable, Identifiable, Sendable {
     public var id: String { recommendationid ?? UUID().uuidString }
     public let recommendationid: String?
     public let author: SteamReviewAuthor?
@@ -56,7 +56,7 @@ public struct SteamReviewItem: Codable, Identifiable, Sendable {
     }
 }
 
-public struct SteamQuerySummary: Codable, Sendable {
+public nonisolated struct SteamQuerySummary: Codable, Sendable {
     public let numReviews: Int?
     public let reviewScore: Int?
     public let reviewScoreDesc: String?
@@ -114,15 +114,15 @@ public struct SteamQuerySummary: Codable, Sendable {
     }
 }
 
-public struct SteamAPIEnvelope: Codable, Sendable {
+public nonisolated struct SteamAPIEnvelope: Codable, Sendable {
     public let response: SteamReviewsResponse?
     
-    public nonisolated init(response: SteamReviewsResponse? = nil) {
+    public init(response: SteamReviewsResponse? = nil) {
         self.response = response
     }
 }
 
-public struct SteamReviewsResponse: Codable, Sendable {
+public nonisolated struct SteamReviewsResponse: Codable, Sendable {
     public var appID: String?
     public let success: Int?
     public let querySummary: SteamQuerySummary?
@@ -135,7 +135,7 @@ public struct SteamReviewsResponse: Codable, Sendable {
         case reviews
     }
     
-    public nonisolated init(
+    public init(
         appID: String? = nil,
         success: Int? = nil,
         querySummary: SteamQuerySummary? = nil,
@@ -149,10 +149,10 @@ public struct SteamReviewsResponse: Codable, Sendable {
 }
 
 /// Cache-wrapper för NSCache
-private final class SteamCacheBox: @unchecked Sendable {
+private nonisolated final class SteamCacheBox: @unchecked Sendable {
     let response: SteamReviewsResponse
     let fetchedAt: Date
-    nonisolated init(response: SteamReviewsResponse) {
+    init(response: SteamReviewsResponse) {
         self.response = response
         self.fetchedAt = Date()
     }

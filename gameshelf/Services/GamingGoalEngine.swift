@@ -161,25 +161,23 @@ enum GamingGoalEngine {
             }
         }()
 
-        var subParts: [String] = [statusLabel]
-        if let est = game.estimatedHours, est > 0 {
-            subParts.append("~ \(est) tim")
-        } else if game.status == .playing {
-            subParts.append("Lägg till uppdrag")
-        }
-
         let fallbackPct: Int = {
             if game.status == .completed { return 100 }
             if let sp = game.storyProgress {
-                switch sp {
-                case .justStarted: return 15
-                case .midway: return 50
-                case .nearEnd: return 85
-                case .completed: return 100
-                }
+                return sp.percentage
             }
             return 0
         }()
+
+        var subParts: [String] = [statusLabel]
+        if fallbackPct > 0 {
+            subParts.append("\(fallbackPct) %")
+            if let sp = game.storyProgress, game.status != .completed {
+                subParts.append(sp.stageLabel)
+            }
+        } else if let est = game.estimatedHours, est > 0 {
+            subParts.append("~ \(est) tim")
+        }
 
         return GameGoalProgressInfo(
             percentage: fallbackPct,

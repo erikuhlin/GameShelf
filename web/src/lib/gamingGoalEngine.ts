@@ -1,5 +1,6 @@
 import { Game } from '@/types/game';
 import { isMultiplayerOrOngoing } from './statusHelper';
+import { parseStoryProgressPercent } from './storyProgress';
 
 export interface GameGoalProgressInfo {
   percentage: number;
@@ -154,18 +155,22 @@ export const GamingGoalEngine = {
       };
     }
 
-    // Om inga uppgifter finns: uppskatta utifrån story_progress eller status
+    // Om inga uppgifter finns: använd story_progress (procent eller äldre etappsträng)
     let pct = 0;
-    if (game.status === 'completed') pct = 100;
-    else if (game.story_progress) {
-      const sp = game.story_progress.toLowerCase();
-      if (sp.includes('akt 3') || sp.includes('act 3') || sp.includes('slutet')) pct = 75;
-      else if (sp.includes('akt 2') || sp.includes('act 2') || sp.includes('halvvägs')) pct = 50;
-      else if (sp.includes('akt 1') || sp.includes('act 1') || sp.includes('början')) pct = 25;
-      else pct = 30;
-    } else if (game.status === 'playing') {
-      pct = 20;
+    if (game.status === 'completed') {
+      pct = 100;
+    } else {
+      pct = parseStoryProgressPercent(game.story_progress) ?? 0;
     }
+
+    const displaySubtext =
+      pct > 0
+        ? `Main story · ${pct}%`
+        : game.status === 'playing'
+        ? 'Spelar nu'
+        : game.status === 'paused'
+        ? 'Pausat'
+        : 'Backlog';
 
     return {
       percentage: pct,
@@ -173,11 +178,7 @@ export const GamingGoalEngine = {
       totalTasks: 0,
       remainingTasks: 0,
       nextTaskTitle: undefined,
-      displaySubtext: game.story_progress
-        ? `Framsteg: ${game.story_progress}`
-        : game.status === 'playing'
-        ? 'Spelar nu (inga uppdrag tillagda)'
-        : 'Backlog',
+      displaySubtext,
       hasTasks: false,
     };
   },

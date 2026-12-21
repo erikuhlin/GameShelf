@@ -1,5 +1,3 @@
-import { GameStoryProgress } from '@/types/game';
-
 export interface RemoteDetails {
   coverUrl?: string | null;
   genres?: string[];
@@ -77,17 +75,6 @@ export interface LightboxImage {
   url: string;
   caption?: string;
 }
-
-export const STORY_MILESTONES: Array<{
-  id: GameStoryProgress;
-  label: string;
-  shortLabel: string;
-}> = [
-  { id: 'justStarted', label: 'Precis börjat', shortLabel: 'Börjat' },
-  { id: 'midway', label: 'Mitt i det', shortLabel: 'Mitt i' },
-  { id: 'nearEnd', label: 'Närmar mig slutet', shortLabel: 'Nära slutet' },
-  { id: 'completed', label: 'Klar', shortLabel: 'Klar' },
-];
 
 export const COMMON_PLATFORMS = [
   'PlayStation 5',

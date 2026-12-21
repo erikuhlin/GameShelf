@@ -72,12 +72,6 @@ struct GameDetailView: View {
     @State private var metacriticData: MetacriticGameData? = nil
     @State private var showingRatingsDetailSheet = false
 
-    // Spelframsteg state
-    @State private var isEditingProgressNote = false
-    @State private var progressNoteDraft = ""
-
-    @FocusState private var isNotesFocused: Bool
-    @State private var newTodoText: String = ""
     @ObservedObject private var priceWatcher = PriceWatcherService.shared
 
     enum LibraryDetailTab: String, CaseIterable, Identifiable {
@@ -277,14 +271,9 @@ struct GameDetailView: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            isNotesFocused = false
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        }
         .toolbar { toolbarContent }
         .onAppear { configureInitialState() }
-        .onChange(of: priceWatcher.deals.count) { _ in
+        .onChange(of: priceWatcher.deals.count) { _, _ in
             if steamReviews == nil && resolvedSteamAppID != nil {
                 Task { await loadSteamReviews() }
             }
@@ -541,14 +530,11 @@ struct GameDetailView: View {
         }()
 
         let coverURL = currentGame?.coverURL ?? remote?.coverURL
-        let genresList = currentGame?.genres.isEmpty == false ? currentGame?.genres : remote?.genres?.map(\.name)
-        let genresText = genresList?.prefix(3).joined(separator: ", ")
 
         let communityRating = effectiveCommunityRating
         let criticRating = effectiveCriticRating
 
         let developer = remote?.developerName ?? currentGame?.developers.first
-        let platforms = allGamePlatforms
 
         return VStack(spacing: 14) {
             HStack(alignment: .top, spacing: 14) {
@@ -810,12 +796,12 @@ struct GameDetailView: View {
                                             copy.lastPlayedDate = Date()
                                         }
                                         // Det får inte gå att ha status Spelar nu och framsteg Klar samtidigt
-                                        if copy.storyProgress == .completed {
-                                            copy.storyProgress = .justStarted
+                                        if copy.storyProgress?.isCompleted == true {
+                                            copy.storyProgress = nil
                                         }
                                     } else if st == .completed {
                                         copy.storyProgress = .completed
-                                    } else if copy.storyProgress == .completed {
+                                    } else if copy.storyProgress?.isCompleted == true {
                                         copy.storyProgress = nil
                                     }
                                     updateLocal(copy)
@@ -1039,7 +1025,7 @@ struct GameDetailView: View {
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.primary)
                         } else if let sp = g.storyProgress {
-                            Text("\(progress.percentage) % · \(sp.rawValue)")
+                            Text("\(progress.percentage) % · \(sp.stageLabel)")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.primary)
                         } else {
@@ -1543,21 +1529,33 @@ struct GameDetailView: View {
                 completedCelebrationCard(g)
             }
 
-            // Kapitel & uppdrag (huvudsaklig progress-sektion)
-            GameWalkthroughSectionView(
+            if !g.isMultiplayerOrOngoing && (g.status != .completed || !g.todos.isEmpty) {
+                GameProgressSectionView(
+                    game: g,
+                    remoteIGDBID: remote?.id,
+                    estimatedMainHours: remote?.timeToBeat?.mainStoryHours ?? g.estimatedHours,
+                    onUpdateGame: { updated in
+                        updateLocal(updated)
+                    }
+                )
+            } else if g.isMultiplayerOrOngoing && !g.todos.isEmpty {
+                GameWalkthroughSectionView(
+                    game: g,
+                    remoteIGDBID: remote?.id,
+                    embedded: false,
+                    onUpdateGame: { updated in
+                        updateLocal(updated)
+                    }
+                )
+            }
+
+            GameNotesCardView(
                 game: g,
-                remoteIGDBID: remote?.id,
                 onUpdateGame: { updated in
                     updateLocal(updated)
                 }
             )
 
-            // Snabbval för etapp ("Precis börjat" / "Halvvägs" / "Snart klar") om inga kapitel lagts in än
-            if g.status == .playing && !g.isMultiplayerOrOngoing && g.todos.isEmpty {
-                playtimeProgressCard(g)
-            }
-
-            notesCard(g)
             collectionsCard(g)
         }
     }
@@ -1766,68 +1764,6 @@ struct GameDetailView: View {
             // 8. Fakta (rensad från dubbletter som redan finns i headern)
             factsAndRatingsSection
         }
-    }
-
-    // MARK: - Spelframsteg (Etapper under Spelar nu om ingen kapitellista används)
-
-    private func playtimeProgressCard(_ g: Game) -> some View {
-        let activeMilestone: GameStoryProgress = {
-            if let sp = g.storyProgress, sp != .completed {
-                return sp
-            }
-            return .justStarted
-        }()
-
-        return VStack(alignment: .leading, spacing: 10) {
-            playtimeMilestonesSection(g, currentMilestone: activeMilestone)
-                .padding(16)
-                .background(Color(.secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-    }
-
-    @ViewBuilder
-    private func playtimeMilestonesSection(_ g: Game, currentMilestone: GameStoryProgress) -> some View {
-        // Endast de 3 pågående etapperna under "Spelar nu" – aldrig "Klar" samtidigt som "Spelar nu"
-        let inProgressStages: [GameStoryProgress] = [.justStarted, .midway, .nearEnd]
-
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Var är du i spelet?")
-                .font(.caption.bold())
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 6) {
-                ForEach(inProgressStages) { milestone in
-                    let isSelected = (currentMilestone == milestone)
-                    Button {
-                        var copy = g
-                        copy.storyProgress = milestone
-                        updateLocal(copy)
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    } label: {
-                        Text(milestone.rawValue)
-                            .font(.system(size: 11, weight: .semibold))
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.75)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                            .padding(.horizontal, 6)
-                            .background(isSelected ? Color.red : Color(.tertiarySystemFill))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
-    private func formattedRelativeDate(_ date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "sv_SE")
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     private func moveToWishlist(_ g: Game) {
@@ -2288,76 +2224,6 @@ struct GameDetailView: View {
         return name
     }
 
-    // MARK: - Sammanslagen Anteckningsruta ("Var jag är" + "Mina anteckningar" med automatisk höjd)
-
-    private func notesCard(_ g: Game) -> some View {
-        detailCard(title: "Anteckningar") {
-            VStack(alignment: .leading, spacing: 14) {
-                // 1. Kort fält för "Var jag är" (progressNote)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Var jag är")
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if let updated = g.noteUpdatedAt {
-                            Text("Uppdaterad \(formattedRelativeDate(updated))")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-
-                    TextField(
-                        "T.ex. Akt 2, precis vid bossen i slottet...",
-                        text: Binding<String>(
-                            get: { g.progressNote ?? "" },
-                            set: { newValue in
-                                var copy = g
-                                let trimmed = String(newValue.prefix(140))
-                                copy.progressNote = trimmed.isEmpty ? nil : trimmed
-                                copy.noteUpdatedAt = Date()
-                                updateLocal(copy)
-                            }
-                        )
-                    )
-                    .focused($isNotesFocused)
-                    .font(.subheadline)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color(.tertiarySystemGroupedBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-
-                // 2. Fritextfält för "Mina anteckningar" med placeholder och automatisk höjd
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Mina anteckningar")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-
-                    TextField(
-                        "Skriv tankar, builds, minnen eller omdöme...",
-                        text: Binding<String>(
-                            get: { g.notes },
-                            set: { newNotes in
-                                var copy = g
-                                copy.notes = newNotes
-                                updateLocal(copy)
-                            }
-                        ),
-                        axis: .vertical
-                    )
-                    .lineLimit(1...8)
-                    .focused($isNotesFocused)
-                    .font(.subheadline)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color(.tertiarySystemGroupedBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-            }
-        }
-    }
-
     private func screenshotsSection(_ screenshots: [IGDBImage]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -2409,9 +2275,6 @@ struct GameDetailView: View {
     private var summaryText: String? {
         if let s = remote?.summary, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return s
-        }
-        if let notes = currentGame?.notes, !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return notes
         }
         return nil
     }

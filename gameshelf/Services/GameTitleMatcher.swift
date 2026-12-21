@@ -10,7 +10,7 @@ import Foundation
 /// Strikt och robust matchning av speltitlar mot externa tjänster (Steam, Metacritic, CheapShark etc.)
 /// Förhindrar att uppföljare, föregångare eller orelaterade spel felaktigt matchas
 /// (t.ex. att GTA VI matchar GTA Vice City eller GTA V).
-public enum GameTitleMatcher: Sendable {
+public nonisolated enum GameTitleMatcher: Sendable {
     
     private static let romanNumeralMap: [String: String] = [
         "I": "1", "II": "2", "III": "3", "IV": "4", "V": "5",
@@ -33,7 +33,7 @@ public enum GameTitleMatcher: Sendable {
     ]
     
     /// Kontrollerar om `candidateTitle` (från Steam, Metacritic etc.) matchar `gameTitle`.
-    public nonisolated static func isMatch(gameTitle: String, candidateTitle: String) -> Bool {
+    public static func isMatch(gameTitle: String, candidateTitle: String) -> Bool {
         let t1 = tokenize(gameTitle)
         let t2 = tokenize(candidateTitle)
         
@@ -85,7 +85,7 @@ public enum GameTitleMatcher: Sendable {
         return false
     }
     
-    public nonisolated static func tokenize(_ title: String) -> [String] {
+    public static func tokenize(_ title: String) -> [String] {
         // Normalisera accenter (t.ex. ö -> o, é -> e)
         let folded = title.folding(options: .diacriticInsensitive, locale: .current).lowercased()
         
@@ -118,7 +118,7 @@ public enum GameTitleMatcher: Sendable {
             }
     }
     
-    private nonisolated static func isSequenceNumber(_ token: String) -> Bool {
+    private static func isSequenceNumber(_ token: String) -> Bool {
         guard let num = Int(token) else { return false }
         // Årtal (1970–2040) betraktas inte som sekvensnummer
         if num >= 1970 && num <= 2040 {

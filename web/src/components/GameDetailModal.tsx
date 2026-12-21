@@ -11,14 +11,13 @@ import {
 } from '@/types/game';
 import { supabase, updateUserGameInSupabase } from '@/lib/supabase';
 import { inferPlayTypes, isMultiplayerOrOngoing } from '@/lib/statusHelper';
+import { parseStoryProgressPercent } from '@/lib/storyProgress';
 import {
-  Timer,
-  Pencil,
-  BookOpen,
+  Gamepad2,
+  Info,
   Trophy,
   Flame,
   ExternalLink,
-  Check,
 } from 'lucide-react';
 import { GameShareModal } from './GameShareModal';
 import { ReleaseCountdownBanner } from './ReleaseCountdownBanner';
@@ -34,14 +33,14 @@ import {
   SteamData,
   MetacriticData,
   LightboxImage,
-  STORY_MILESTONES,
   COMMON_PLATFORMS,
-  formatRelativeTime,
 } from './game-detail/types';
 import { GameDetailTopBar } from './game-detail/GameDetailTopBar';
 import { GameDetailHero } from './game-detail/GameDetailHero';
 import { GameControlSidebar } from './game-detail/GameControlSidebar';
 import { GameMediaAndInfo } from './game-detail/GameMediaAndInfo';
+import { GameProgressSection } from './game-detail/GameProgressSection';
+import { GameNotesSection } from './game-detail/GameNotesSection';
 import {
   LightboxModal,
   MoveToLibraryModal,
@@ -158,23 +157,19 @@ function GameDetailModalContent({
   const isMultiplayer = isMultiplayerOrOngoing({ ...effectiveGame, play_types: playTypes });
   const [rating, setRating] = useState<number | null>(effectiveGame.rating || null);
   const [notes, setNotes] = useState<string>(effectiveGame.notes || '');
-  const [notesSaved, setNotesSaved] = useState(false);
   const [todos, setTodos] = useState<GameTodoItem[]>(effectiveGame.todos || []);
+  const [activeTab, setActiveTab] = useState<'myPlay' | 'info'>('myPlay');
 
   // Spelframsteg state
   const [hoursPlayed, setHoursPlayed] = useState<number>(effectiveGame.hours_played ?? 0);
   const [storyProgress, setStoryProgress] = useState<GameStoryProgress | null>(
     effectiveGame.story_progress ??
-      (effectiveGame.status === 'completed' ? 'completed' : null)
+      (effectiveGame.status === 'completed' ? '100%' : null)
   );
   const [progressNote, setProgressNote] = useState<string>(effectiveGame.progress_note || '');
   const [noteUpdatedAt, setNoteUpdatedAt] = useState<string | null>(
     effectiveGame.note_updated_at || null
   );
-
-  // Edit states
-  const [isEditingProgressNote, setIsEditingProgressNote] = useState(false);
-  const [progressNoteDraft, setProgressNoteDraft] = useState('');
 
   // Sub-modals & UI states
   const [showPlatformModal, setShowPlatformModal] = useState(false);
@@ -292,10 +287,11 @@ function GameDetailModalContent({
     setRating(effectiveGame.rating || null);
     setNotes(effectiveGame.notes || '');
     setTodos(effectiveGame.todos || []);
+    setActiveTab('myPlay');
     setHoursPlayed(effectiveGame.hours_played ?? 0);
     setStoryProgress(
       effectiveGame.story_progress ??
-        (effectiveGame.status === 'completed' ? 'completed' : null)
+        (effectiveGame.status === 'completed' ? '100%' : null)
     );
     setProgressNote(effectiveGame.progress_note || '');
     setNoteUpdatedAt(effectiveGame.note_updated_at || null);
@@ -309,7 +305,6 @@ function GameDetailModalContent({
     setShowDeleteConfirm(false);
     setIsDeleting(false);
     setDeleteError(null);
-    setIsEditingProgressNote(false);
 
     setDeal(null);
     setStoreLinks(getStoreLinks(effectiveGame));
@@ -365,10 +360,11 @@ function GameDetailModalContent({
     setCompletedDate(effectiveGame.completed_date ?? null);
     setPlatforms(effectiveGame.platforms || []);
     setRating(effectiveGame.rating || null);
+    setNotes(effectiveGame.notes || '');
     setHoursPlayed(effectiveGame.hours_played ?? 0);
     setStoryProgress(
       effectiveGame.story_progress ??
-        (effectiveGame.status === 'completed' ? 'completed' : null)
+        (effectiveGame.status === 'completed' ? '100%' : null)
     );
     if (effectiveGame.progress_note !== undefined) setProgressNote(effectiveGame.progress_note || '');
     if (effectiveGame.note_updated_at !== undefined) {
@@ -382,6 +378,7 @@ function GameDetailModalContent({
     effectiveGame.completed_date,
     effectiveGame.platforms,
     effectiveGame.rating,
+    effectiveGame.notes,
     effectiveGame.hours_played,
     effectiveGame.story_progress,
     effectiveGame.progress_note,
@@ -609,14 +606,18 @@ function GameDetailModalContent({
     let targetCompletedDate = completedDate;
 
     if (isCompleted) {
-      nextStoryProgress = 'completed';
-      setStoryProgress('completed');
+      nextStoryProgress = '100%';
+      setStoryProgress('100%');
       if (targetCompletedYear === currentYear) {
         targetCompletedDate = targetCompletedDate || new Date().toISOString();
       } else if (!targetCompletedYear) {
         targetCompletedDate = null;
       }
     } else {
+      if ((newStatus === 'playing' || newStatus === 'notStarted') && parseStoryProgressPercent(storyProgress) === 100) {
+        nextStoryProgress = null;
+        setStoryProgress(null);
+      }
       targetCompletedDate = null;
       targetCompletedYear = null;
       setCompletedYear(null);
@@ -683,21 +684,9 @@ function GameDetailModalContent({
     saveGameUpdates({ platforms: updated });
   };
 
-  const handleMilestoneClick = (milestone: GameStoryProgress) => {
-    setStoryProgress(milestone);
-    saveGameUpdates({ story_progress: milestone });
-  };
-
-  const handleSaveProgressNote = () => {
-    const trimmed = progressNoteDraft.slice(0, 140).trim();
-    const nowIso = new Date().toISOString();
-    setProgressNote(trimmed);
-    setNoteUpdatedAt(nowIso);
-    setIsEditingProgressNote(false);
-    saveGameUpdates({
-      progress_note: trimmed,
-      note_updated_at: nowIso,
-    });
+  const handleStoryProgressChange = (nextProgress: string | null) => {
+    setStoryProgress(nextProgress);
+    saveGameUpdates({ story_progress: nextProgress });
   };
 
   const handleMoveToLibraryChoice = (choice: 'playing' | 'backlog' | 'completed') => {
@@ -708,7 +697,7 @@ function GameDetailModalContent({
     let newCompletedYear: number | null = null;
     let newCompletedDate: string | null = null;
     let newLastPlayed: string | null = null;
-    let newStoryProg: GameStoryProgress | null = 'justStarted';
+    let newStoryProg: GameStoryProgress | null = null;
 
     if (choice === 'playing') {
       newStatus = 'playing';
@@ -720,7 +709,7 @@ function GameDetailModalContent({
       newStatus = 'completed';
       newCompletedYear = displayReleaseYear ?? null;
       newCompletedDate = null;
-      newStoryProg = 'completed';
+      newStoryProg = '100%';
     }
 
     const updates: Partial<Game> = {
@@ -876,10 +865,29 @@ function GameDetailModalContent({
     }
   };
 
-  const handleSaveNotes = () => {
-    saveGameUpdates({ notes });
-    setNotesSaved(true);
-    setTimeout(() => setNotesSaved(false), 1800);
+  const handleUpdateNotes = (nextNotes: string, clearLegacyProgressNote?: boolean) => {
+    const nowIso = new Date().toISOString();
+    setNotes(nextNotes);
+    setNoteUpdatedAt(nowIso);
+    const updates: Partial<Game> = {
+      notes: nextNotes,
+      note_updated_at: nowIso,
+    };
+    if (clearLegacyProgressNote) {
+      setProgressNote('');
+      updates.progress_note = null;
+    }
+    saveGameUpdates(updates);
+  };
+
+  const handleUpdateTodos = (updatedTodos: GameTodoItem[]) => {
+    const nowIso = new Date().toISOString();
+    setTodos(updatedTodos);
+    setNoteUpdatedAt(nowIso);
+    saveGameUpdates({
+      todos: updatedTodos,
+      note_updated_at: nowIso,
+    });
   };
 
   const gameBelongsToCollections = useMemo(() => {
@@ -911,8 +919,6 @@ function GameDetailModalContent({
   const extraHours = remoteDetails?.timeToBeat?.mainExtra || 0;
   const compHours = remoteDetails?.timeToBeat?.completionist || 0;
   const hasHLTB = mainHours > 0 || extraHours > 0 || compHours > 0;
-
-  const activeMilestoneIndex = STORY_MILESTONES.findIndex((m) => m.id === storyProgress);
 
   return (
     <div
@@ -1051,235 +1057,133 @@ function GameDetailModalContent({
                 </div>
               )}
 
-              {/* Genomspelat-banner (ren, utan duplicerade formulär) */}
-              {isOwned && status === 'completed' && (
-                <div className="rounded-2xl p-4 sm:p-5 border border-emerald-500/30 bg-gradient-to-br from-emerald-950/30 via-[#14161d] to-[#14161d] space-y-3">
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center shrink-0">
-                      <Trophy className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-white">
-                        {completedDate && (completedYear || effectiveGame.completed_year)
-                          ? `Genomspelat ${new Date(completedDate).toLocaleDateString('sv-SE', {
-                              day: 'numeric',
-                              month: 'long',
-                              year: 'numeric',
-                            })}`
-                          : completedYear || effectiveGame.completed_year
-                          ? `Genomspelat ${completedYear || effectiveGame.completed_year}`
-                          : 'Genomspelat · Spelminne'}
-                      </div>
-                      <div className="text-xs text-zinc-400 mt-0.5">
-                        {[
-                          platforms[0] ? `Spelade på ${platforms[0]}` : null,
-                          todos.length > 0
-                            ? `${todos.filter((t) => t.isDone).length}/${todos.length} uppdrag klara`
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ') || 'Justeras i sidopanelen till höger'}
-                      </div>
-                    </div>
+              {/* Innehåll för ägda spel (Flikar: Mitt spelande | Info & media) */}
+              {isOwned ? (
+                <div className="space-y-6">
+                  {/* Flikväljare */}
+                  <div className="grid grid-cols-2 gap-1 bg-[#14161d] border border-white/[0.08] p-1 rounded-2xl">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('myPlay')}
+                      className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
+                        activeTab === 'myPlay'
+                          ? 'bg-white/[0.1] text-white shadow-sm'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <Gamepad2 className={`w-4 h-4 ${activeTab === 'myPlay' ? 'text-brand-red' : 'text-zinc-500'}`} />
+                      <span>Mitt spelande</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('info')}
+                      className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
+                        activeTab === 'info'
+                          ? 'bg-white/[0.1] text-white shadow-sm'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <Info className={`w-4 h-4 ${activeTab === 'info' ? 'text-brand-red' : 'text-zinc-500'}`} />
+                      <span>Info &amp; media</span>
+                    </button>
                   </div>
 
-                  {notes && (
-                    <p className="text-xs sm:text-sm text-zinc-300 italic border-t border-white/[0.06] pt-3">
-                      “{notes}”
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {/* Ditt Spelframsteg (Milstolpe-stepper + Lägesanteckning) */}
-              {isOwned && (
-                <section className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-wider inline-flex items-center gap-2">
-                      <Timer className="w-3.5 h-3.5 text-brand-red" />
-                      <span>Ditt spelframsteg</span>
-                    </h3>
-                    {noteUpdatedAt && (
-                      <span className="text-xs text-zinc-500">
-                        Uppdaterad {formatRelativeTime(noteUpdatedAt)}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Milstolpe-stepper */}
-                  <div className="space-y-2">
-                    <div className="text-xs font-medium text-zinc-400">Var är du i spelet?</div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {STORY_MILESTONES.map((m, idx) => {
-                        const isSelected = storyProgress === m.id;
-                        const isPast = activeMilestoneIndex !== -1 && idx < activeMilestoneIndex;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => handleMilestoneClick(m.id)}
-                            className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition cursor-pointer border text-center ${
-                              isSelected
-                                ? m.id === 'completed'
-                                  ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-950/60'
-                                  : 'bg-brand-red text-white border-brand-red shadow-md shadow-brand-red/25'
-                                : isPast
-                                ? 'bg-white/[0.08] text-zinc-200 border-white/15 hover:bg-white/[0.12]'
-                                : 'bg-[#0d0e12] text-zinc-400 border-white/[0.07] hover:bg-white/[0.05] hover:text-zinc-200'
-                            }`}
-                          >
-                            <span className="hidden sm:inline">{m.label}</span>
-                            <span className="sm:hidden">{m.shortLabel}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Lägesanteckning */}
-                  <div className="space-y-2">
-                    <div className="text-xs font-medium text-zinc-400">Lägesanteckning</div>
-
-                    {isEditingProgressNote ? (
-                      <div className="space-y-2">
-                        <textarea
-                          value={progressNoteDraft}
-                          onChange={(e) => setProgressNoteDraft(e.target.value.slice(0, 140))}
-                          placeholder="T.ex. På väg till Skellige, nivå 24..."
-                          rows={3}
-                          className="w-full bg-[#0d0e12] border border-white/15 rounded-xl p-3 text-xs sm:text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-brand-red"
-                          autoFocus
-                        />
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs text-zinc-500">
-                            {progressNoteDraft.length}/140
-                          </span>
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setIsEditingProgressNote(false)}
-                              className="px-3 py-1.5 bg-white/5 hover:bg-white/10 text-zinc-300 rounded-lg text-xs font-medium transition cursor-pointer"
-                            >
-                              Avbryt
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleSaveProgressNote}
-                              className="px-3.5 py-1.5 bg-brand-red hover:bg-brand-redPressed text-white text-xs font-bold rounded-lg transition cursor-pointer"
-                            >
-                              Spara
-                            </button>
+                  {activeTab === 'myPlay' ? (
+                    <div className="space-y-6">
+                      {/* Genomspelat-banner */}
+                      {status === 'completed' && (
+                        <div className="rounded-2xl p-4 sm:p-5 border border-emerald-500/30 bg-gradient-to-br from-emerald-950/30 via-[#14161d] to-[#14161d]">
+                          <div className="flex items-center gap-3.5">
+                            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center shrink-0">
+                              <Trophy className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-white">
+                                {completedDate && (completedYear || effectiveGame.completed_year)
+                                  ? `Genomspelat ${new Date(completedDate).toLocaleDateString('sv-SE', {
+                                      day: 'numeric',
+                                      month: 'long',
+                                      year: 'numeric',
+                                    })}`
+                                  : completedYear || effectiveGame.completed_year
+                                  ? `Genomspelat ${completedYear || effectiveGame.completed_year}`
+                                  : 'Genomspelat · Spelminne'}
+                              </div>
+                              <div className="text-xs text-zinc-400 mt-0.5">
+                                {[
+                                  platforms[0] ? `Spelade på ${platforms[0]}` : null,
+                                  todos.length > 0
+                                    ? `${todos.filter((t) => t.isDone).length}/${todos.length} uppdrag klara`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ') || 'Justeras i sidopanelen till höger'}
+                              </div>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProgressNoteDraft(progressNote);
-                          setIsEditingProgressNote(true);
-                        }}
-                        className="w-full p-3.5 bg-[#0d0e12] hover:bg-white/[0.03] border border-white/[0.07] hover:border-white/15 rounded-xl text-left transition flex items-start gap-2.5 cursor-pointer group"
-                      >
-                        <Pencil className="w-3.5 h-3.5 text-brand-red shrink-0 mt-0.5" />
-                        {progressNote ? (
-                          <span className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
-                            {progressNote}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-zinc-500 group-hover:text-zinc-400">
-                            Lägg till en lägesanteckning (t.ex. kapitel, quest, mål)...
-                          </span>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                </section>
-              )}
+                      )}
 
-              {/* Kapitel & Uppdrag */}
-              {isOwned && (
-                <GameWalkthroughSection
-                  game={{ ...effectiveGame, todos }}
-                  onUpdateTodos={(updatedTodos) => {
-                    setTodos(updatedTodos);
+                      {/* Samlad Framsteg-sektion (Procent | Kapitel) */}
+                      {!isMultiplayer && (status !== 'completed' || todos.length > 0) ? (
+                        <GameProgressSection
+                          game={effectiveGame}
+                          todos={todos}
+                          storyProgress={storyProgress}
+                          mainHours={mainHours || effectiveGame.estimated_hours || undefined}
+                          onStoryProgressChange={handleStoryProgressChange}
+                          onUpdateTodos={handleUpdateTodos}
+                        />
+                      ) : isMultiplayer && todos.length > 0 ? (
+                        <GameWalkthroughSection
+                          game={{ ...effectiveGame, todos }}
+                          onUpdateTodos={handleUpdateTodos}
+                        />
+                      ) : null}
 
-                    const updates: Partial<Game> = { todos: updatedTodos };
-                    if (updatedTodos.length === 0) {
-                      setProgressNote('');
-                      updates.progress_note = null;
-                    } else if (status === 'playing') {
-                      const doneNum = updatedTodos.filter((t) => t.isDone).length;
-                      const ratio = doneNum / updatedTodos.length;
-                      let nextProg: GameStoryProgress = 'justStarted';
-                      if (doneNum === updatedTodos.length) {
-                        nextProg = 'completed';
-                      } else if (ratio >= 0.75) {
-                        nextProg = 'nearEnd';
-                      } else if (ratio >= 0.25) {
-                        nextProg = 'midway';
+                      {/* Enhetlig Anteckningar-sektion */}
+                      <GameNotesSection
+                        gameId={effectiveGame.id}
+                        status={status}
+                        notes={notes}
+                        progressNote={progressNote}
+                        noteUpdatedAt={noteUpdatedAt}
+                        todos={todos}
+                        onSaveNotes={handleUpdateNotes}
+                      />
+                    </div>
+                  ) : (
+                    /* Om spelet, Media, Trailers, Steam-recensioner & Liknande spel */
+                    <GameMediaAndInfo
+                      key={effectiveGame.id}
+                      game={effectiveGame}
+                      remoteDetails={remoteDetails}
+                      steamData={steamData}
+                      isLoadingDetails={isLoadingDetails}
+                      libraryGames={libraryGames}
+                      onOpenLightbox={(images, startIndex) =>
+                        setLightboxState({ images, index: startIndex })
                       }
-                      setStoryProgress(nextProg);
-                      updates.story_progress = nextProg;
-
-                      const nextTask = updatedTodos.find((t) => !t.isDone);
-                      const nextNote = nextTask ? nextTask.title : 'Alla uppdrag klara';
-                      const nowIso = new Date().toISOString();
-                      setProgressNote(nextNote);
-                      setNoteUpdatedAt(nowIso);
-                      updates.progress_note = nextNote;
-                      updates.note_updated_at = nowIso;
-                    }
-
-                    saveGameUpdates(updates);
-                  }}
-                  onUpdateStoryProgress={(progress) => {
-                    setStoryProgress(progress);
-                    saveGameUpdates({ story_progress: progress });
-                  }}
+                      onSelectSimilarGame={handleSelectSimilarGame}
+                    />
+                  )}
+                </div>
+              ) : (
+                /* Preview / Önskelista: Om spelet, Media, Trailers, Steam-recensioner & Liknande spel */
+                <GameMediaAndInfo
+                  key={effectiveGame.id}
+                  game={effectiveGame}
+                  remoteDetails={remoteDetails}
+                  steamData={steamData}
+                  isLoadingDetails={isLoadingDetails}
+                  libraryGames={libraryGames}
+                  onOpenLightbox={(images, startIndex) =>
+                    setLightboxState({ images, index: startIndex })
+                  }
+                  onSelectSimilarGame={handleSelectSimilarGame}
                 />
               )}
-
-              {/* Egna anteckningar */}
-              {isOwned && (
-                <section className="bg-[#14161d] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-wider inline-flex items-center gap-2">
-                      <BookOpen className="w-3.5 h-3.5 text-brand-red" />
-                      <span>Egna anteckningar</span>
-                    </h3>
-                    {notesSaved && (
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Sparad</span>
-                      </span>
-                    )}
-                  </div>
-
-                  <textarea
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    onBlur={handleSaveNotes}
-                    placeholder="Skriv dina tankar om spelet, builds, minnen..."
-                    rows={3}
-                    className="w-full bg-[#0d0e12] border border-white/[0.08] focus:border-brand-red rounded-xl p-3.5 text-xs sm:text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none transition resize-y"
-                  />
-                </section>
-              )}
-
-              {/* Om spelet, Media, Trailers, Steam-recensioner & Liknande spel */}
-              <GameMediaAndInfo
-                key={effectiveGame.id}
-                game={effectiveGame}
-                remoteDetails={remoteDetails}
-                steamData={steamData}
-                isLoadingDetails={isLoadingDetails}
-                libraryGames={libraryGames}
-                onOpenLightbox={(images, startIndex) =>
-                  setLightboxState({ images, index: startIndex })
-                }
-                onSelectSimilarGame={handleSelectSimilarGame}
-              />
             </div>
 
             {/* HÖGER KONTROLL- & FAKTASPALT (4 kolumner på desktop, överst på mobil) */}

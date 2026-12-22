@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { extractBestImageFromXml } from '@/lib/newsImage';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 120; // 2 minuter
@@ -64,22 +65,6 @@ const FEEDS = [
   { name: 'TouchArcade', source: 'TouchArcade', url: 'https://toucharcade.com/feed/' },
 ];
 
-function extractImage(itemXml: string): string | null {
-  // 1. media:content or media:thumbnail
-  const mediaMatch = itemXml.match(/<media:(?:content|thumbnail)[^>]*url=["']([^"']+)["']/i);
-  if (mediaMatch && mediaMatch[1]) return mediaMatch[1];
-
-  // 2. enclosure url
-  const enclosureMatch = itemXml.match(/<enclosure[^>]*url=["']([^"']+)["']/i);
-  if (enclosureMatch && enclosureMatch[1]) return enclosureMatch[1];
-
-  // 3. img tag inside description or content:encoded
-  const imgMatch = itemXml.match(/<img[^>]*src=["']([^"']+)["']/i);
-  if (imgMatch && imgMatch[1]) return imgMatch[1];
-
-  return null;
-}
-
 function cleanText(str: string): string {
   return str
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, '$1')
@@ -143,7 +128,7 @@ function parseFeedItems(
         itemXml.match(/<summary[\s\S]*?>([\s\S]*?)<\/summary>/i);
       const summary = descMatch ? cleanText(descMatch[1]).slice(0, 220) : '';
 
-      const image = extractImage(itemXml);
+      const image = extractBestImageFromXml(itemXml);
 
       // Extrahera RSS-kategorier
       const catMatches = itemXml.match(/<category[\s\S]*?>([\s\S]*?)<\/category>/gi) || [];

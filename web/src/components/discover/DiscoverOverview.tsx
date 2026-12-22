@@ -8,6 +8,7 @@ import { getStatusDisplayTitle, isMultiplayerOrOngoing } from '@/lib/statusHelpe
 import { normalizeIgdbRating } from '@/lib/supabase';
 import { StatusBadge } from '../StatusBadge';
 import { ToplistView } from '../ToplistView';
+import { NewsImage } from './NewsImage';
 import {
   Sparkles,
   Flame,
@@ -684,13 +685,13 @@ export function DiscoverOverview({
                     href={leadStory.link}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="lg:col-span-6 h-52 sm:h-64 lg:h-full relative overflow-hidden bg-black block"
+                    className="lg:col-span-6 h-52 sm:h-64 lg:h-full relative overflow-hidden bg-zinc-950 block"
                   >
-                    <img
+                    <NewsImage
                       src={leadStory.image}
                       alt={leadStory.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                      loading="lazy"
+                      className="w-full h-full"
+                      imgClassName="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                     />
                   </a>
                 )}
@@ -799,15 +800,15 @@ export function DiscoverOverview({
                           href={item.link}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="aspect-video w-full overflow-hidden bg-black relative block"
+                          className="aspect-video w-full overflow-hidden bg-zinc-950 relative block"
                         >
-                          <img
+                          <NewsImage
                             src={item.image}
                             alt={item.title}
-                            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                            loading="lazy"
+                            className="w-full h-full"
+                            imgClassName="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                           />
-                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-semibold text-zinc-200 border border-white/10">
+                          <span className="absolute top-2 left-2 z-20 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-semibold text-zinc-200 border border-white/10">
                             {item.source}
                           </span>
                         </a>

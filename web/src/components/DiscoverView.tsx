@@ -24,6 +24,7 @@ import {
   getBadgeStyle,
   toReleaseMs,
 } from './discover/types';
+import { upgradeNewsImageUrl, isLikelyLowResImageUrl } from '@/lib/newsImage';
 
 export type { DiscoverTab, MonthOption };
 export { CALENDAR_PLATFORMS, getPrimaryGenre, getBadgeStyle };
@@ -621,7 +622,10 @@ export function DiscoverView({
           } catch {}
         }
 
-        const merged = [...data.news, ...existingArchive];
+        const merged = [...data.news, ...existingArchive].map((item: NewsItem) => ({
+          ...item,
+          image: upgradeNewsImageUrl(item.image),
+        }));
         const seen = new Set<string>();
         const unique = merged.filter((item) => {
           const key = item.link || item.title.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -654,7 +658,12 @@ export function DiscoverView({
         if (cached) {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            setNewsItems(parsed);
+            setNewsItems(
+              parsed.map((item: NewsItem) => ({
+                ...item,
+                image: upgradeNewsImageUrl(item.image),
+              }))
+            );
           }
         }
       } catch {}
@@ -704,6 +713,8 @@ export function DiscoverView({
       if (item.category === 'Recension') score += 35;
       else if (item.category === 'Förhandstitt') score += 20;
       else if (item.category === 'Nyhet') score += 10;
+
+      if (isLikelyLowResImageUrl(item.image)) score -= 90;
 
       return { item, score };
     });

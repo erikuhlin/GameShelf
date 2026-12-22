@@ -21,6 +21,8 @@ import {
   NEWS_PLATFORMS,
   cleanArticleTitle,
 } from './types';
+import { isLikelyLowResImageUrl } from '@/lib/newsImage';
+import { NewsImage } from './NewsImage';
 
 interface DiscoverNewsTabProps {
   filteredNews: NewsItem[];
@@ -103,6 +105,15 @@ export function DiscoverNewsTab({
 
   const selectBase =
     'bg-zinc-900/75 border border-white/[0.08] hover:border-white/[0.16] text-zinc-200 text-xs rounded-lg pl-2.5 pr-7 py-1.5 focus:outline-none focus:border-brand-red cursor-pointer font-medium transition appearance-none';
+
+  const featuredLead = !newsSearch.trim()
+    ? filteredNews.find((item) => item.image && !isLikelyLowResImageUrl(item.image)) ||
+      filteredNews[0] ||
+      null
+    : null;
+  const gridNews = featuredLead
+    ? filteredNews.filter((item) => item.id !== featuredLead.id).slice(0, visibleNewsCount - 1)
+    : filteredNews.slice(0, visibleNewsCount);
 
   return (
     <div className="space-y-5 animate-in fade-in duration-200">
@@ -267,55 +278,56 @@ export function DiscoverNewsTab({
       ) : (
         <div className="space-y-5">
           {/* Featured Lead Story */}
-          {!newsSearch.trim() && filteredNews[0] && (
+          {featuredLead && (
             <div className="overflow-hidden rounded-2xl bg-zinc-900/60 border border-white/[0.07] hover:border-white/[0.15] group transition">
               <div className="grid grid-cols-1 lg:grid-cols-12">
-                {filteredNews[0].image && (
+                {featuredLead.image && (
                   <a
-                    href={filteredNews[0].link}
+                    href={featuredLead.link}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="lg:col-span-7 h-56 sm:h-72 lg:h-full relative overflow-hidden bg-black block"
+                    className="lg:col-span-7 h-56 sm:h-72 lg:h-full relative overflow-hidden bg-zinc-950 block"
                   >
-                    <img
-                      src={filteredNews[0].image}
-                      alt={filteredNews[0].title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                    <NewsImage
+                      src={featuredLead.image}
+                      alt={featuredLead.title}
+                      className="w-full h-full"
+                      imgClassName="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                     />
                   </a>
                 )}
 
                 <div
                   className={`${
-                    filteredNews[0].image ? 'lg:col-span-5' : 'lg:col-span-12'
+                    featuredLead.image ? 'lg:col-span-5' : 'lg:col-span-12'
                   } p-5 sm:p-6 flex flex-col justify-between`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-3">
                       <div className="flex items-center gap-2">
                         <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-brand-red text-white">
-                          {filteredNews[0].source}
+                          {featuredLead.source}
                         </span>
-                        {filteredNews[0].category && (
+                        {featuredLead.category && (
                           <span
                             className={`px-2 py-0.5 rounded-md text-xs font-medium ${
-                              filteredNews[0].category === 'Recension'
+                              featuredLead.category === 'Recension'
                                 ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                                 : 'bg-white/[0.06] text-zinc-300'
                             }`}
                           >
-                            {filteredNews[0].category}
+                            {featuredLead.category}
                           </span>
                         )}
                       </div>
 
                       <button
                         type="button"
-                        onClick={(e) => onToggleSaveArticle(e, filteredNews[0].id)}
+                        onClick={(e) => onToggleSaveArticle(e, featuredLead.id)}
                         className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-400 hover:text-white transition cursor-pointer"
                         title="Spara artikel"
                       >
-                        {savedNewsIds.includes(filteredNews[0].id) ? (
+                        {savedNewsIds.includes(featuredLead.id) ? (
                           <BookmarkCheck className="w-4 h-4 text-emerald-400" />
                         ) : (
                           <Bookmark className="w-4 h-4" />
@@ -324,7 +336,7 @@ export function DiscoverNewsTab({
                     </div>
 
                     {(() => {
-                      const matched = findMatchingLibraryGame(filteredNews[0].title);
+                      const matched = findMatchingLibraryGame(featuredLead.title);
                       if (!matched) return null;
                       return (
                         <button
@@ -342,26 +354,26 @@ export function DiscoverNewsTab({
                     })()}
 
                     <a
-                      href={filteredNews[0].link}
+                      href={featuredLead.link}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="block"
                     >
                       <h3 className="text-xl sm:text-2xl font-bold text-white leading-tight group-hover:text-rose-300 transition">
-                        {cleanArticleTitle(filteredNews[0].title)}
+                        {cleanArticleTitle(featuredLead.title)}
                       </h3>
                     </a>
 
-                    {filteredNews[0].summary && (
+                    {featuredLead.summary && (
                       <p className="text-xs sm:text-sm text-zinc-400 mt-3 line-clamp-3 leading-relaxed">
-                        {filteredNews[0].summary}
+                        {featuredLead.summary}
                       </p>
                     )}
                   </div>
 
                   <div className="flex items-center justify-between pt-4 mt-4 border-t border-white/[0.06] text-xs">
                     <span className="text-zinc-500">
-                      {new Date(filteredNews[0].published).toLocaleDateString('sv-SE', {
+                      {new Date(featuredLead.published).toLocaleDateString('sv-SE', {
                         month: 'short',
                         day: 'numeric',
                         hour: '2-digit',
@@ -369,7 +381,7 @@ export function DiscoverNewsTab({
                       })}
                     </span>
                     <a
-                      href={filteredNews[0].link}
+                      href={featuredLead.link}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex items-center gap-1.5 font-semibold text-rose-400 hover:text-rose-300 transition"
@@ -385,10 +397,7 @@ export function DiscoverNewsTab({
 
           {/* Article Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {(newsSearch.trim()
-              ? filteredNews.slice(0, visibleNewsCount)
-              : filteredNews.slice(1, visibleNewsCount)
-            ).map((item) => {
+            {gridNews.map((item) => {
               const matchedLibraryGame = findMatchingLibraryGame(item.title);
               const isSaved = savedNewsIds.includes(item.id);
 
@@ -402,20 +411,20 @@ export function DiscoverNewsTab({
                       href={item.link}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="aspect-video w-full overflow-hidden bg-black relative block"
+                      className="aspect-video w-full overflow-hidden bg-zinc-950 relative block"
                     >
-                      <img
+                      <NewsImage
                         src={item.image}
                         alt={item.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                        loading="lazy"
+                        className="w-full h-full"
+                        imgClassName="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                       />
-                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-semibold text-zinc-200 border border-white/10">
+                      <span className="absolute top-2 left-2 z-20 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-semibold text-zinc-200 border border-white/10">
                         {item.source}
                       </span>
 
                       {item.category === 'Recension' && (
-                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-amber-500/90 text-zinc-950 font-bold text-[10px]">
+                        <span className="absolute top-2 right-2 z-20 px-2 py-0.5 rounded-md bg-amber-500/90 text-zinc-950 font-bold text-[10px]">
                           Recension
                         </span>
                       )}

@@ -332,7 +332,6 @@ struct GameDetailView: View {
                     }
                 }
             )
-            .presentationDetents([.height(350)])
         }
         .sheet(isPresented: $showingCollectionsSheet) {
             if let g = currentGame {
@@ -3589,175 +3588,175 @@ private struct LibraryStatusSheetView: View {
     let onSelectStatus: (PlayStatus, Bool) -> Void
     let onRemove: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var sheetHeight: CGFloat
+
+    init(
+        title: String,
+        coverURL: URL?,
+        isInLibrary: Bool,
+        onSelectStatus: @escaping (PlayStatus, Bool) -> Void,
+        onRemove: @escaping () -> Void
+    ) {
+        self.title = title
+        self.coverURL = coverURL
+        self.isInLibrary = isInLibrary
+        self.onSelectStatus = onSelectStatus
+        self.onRemove = onRemove
+        self._sheetHeight = State(initialValue: isInLibrary ? 230 : 460)
+    }
 
     var body: some View {
-        VStack(spacing: 16) {
-            // Header row with mini cover and title
-            HStack(spacing: 12) {
-                CoverView(title: title, url: coverURL, corner: 6, height: 48)
-                    .frame(width: 36)
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 16) {
+                // Header row with mini cover and title
+                HStack(alignment: .center, spacing: 12) {
+                    CoverView(title: title, url: coverURL, corner: 6, height: 48)
+                        .frame(width: 36, height: 48)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-
-                    if !isInLibrary {
-                        Text("Välj hur du vill lägga till spelet")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Spacer()
-            }
-
-            VStack(spacing: 10) {
-                if isInLibrary {
-                    Button(role: .destructive) {
-                        onRemove()
-                        dismiss()
-                    } label: {
-                        Label("Ta bort från biblioteket", systemImage: "trash.fill")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
                             .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                } else {
-                    Button {
-                        onSelectStatus(.playing, false)
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "play.fill")
-                                .font(.headline)
-                                .foregroundStyle(.green)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Börja spela nu")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.primary)
-                                Text("Sätter status till Spelar nu")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .buttonStyle(.plain)
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    Button {
-                        onSelectStatus(.notStarted, true)
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "archivebox.fill")
-                                .font(.headline)
-                                .foregroundStyle(.blue)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Lägg i Backlog")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.primary)
-                                Text("Sätter status till Backlog")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                        if !isInLibrary {
+                            Text("Välj hur du vill lägga till spelet")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        onSelectStatus(.completed, false)
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "trophy.fill")
-                                .font(.headline)
-                                .foregroundStyle(.yellow)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Har redan klarat (Spelminne)")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.primary)
-                                Text("Sparas som genomspelat i samlingen")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(Color.yellow.opacity(0.35), lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        onSelectStatus(.abandoned, false)
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "flag.checkered")
-                                .font(.headline)
-                                .foregroundStyle(.purple)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Avslutat / Spelat förr")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.primary)
-                                Text("Sparas i samlingen utan att räknas som genomspelat")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                Button {
-                    dismiss()
-                } label: {
-                    Text("Avbryt")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                VStack(spacing: 10) {
+                    if isInLibrary {
+                        Button(role: .destructive) {
+                            onRemove()
+                            dismiss()
+                        } label: {
+                            Label("Ta bort från biblioteket", systemImage: "trash.fill")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                    } else {
+                        statusOptionButton(
+                            icon: "play.fill",
+                            iconColor: .green,
+                            title: "Börja spela nu",
+                            subtitle: "Sätter status till Spelar nu"
+                        ) {
+                            onSelectStatus(.playing, false)
+                            dismiss()
+                        }
+
+                        statusOptionButton(
+                            icon: "archivebox.fill",
+                            iconColor: .blue,
+                            title: "Lägg i Backlog",
+                            subtitle: "Sätter status till Backlog"
+                        ) {
+                            onSelectStatus(.notStarted, true)
+                            dismiss()
+                        }
+
+                        statusOptionButton(
+                            icon: "trophy.fill",
+                            iconColor: .yellow,
+                            title: "Har redan klarat (Spelminne)",
+                            subtitle: "Sparas som genomspelat i samlingen",
+                            borderColor: Color.yellow.opacity(0.35)
+                        ) {
+                            onSelectStatus(.completed, false)
+                            dismiss()
+                        }
+
+                        statusOptionButton(
+                            icon: "flag.checkered",
+                            iconColor: .purple,
+                            title: "Avslutat / Spelat förr",
+                            subtitle: "Sparas i samlingen utan att räknas som genomspelat"
+                        ) {
+                            onSelectStatus(.abandoned, false)
+                            dismiss()
+                        }
+                    }
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("Avbryt")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                }
+            }
+            .padding(20)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width > 0 ? ceil(proxy.size.height) : 0
+            } action: { _, newHeight in
+                if newHeight > 0, abs(sheetHeight - newHeight) > 0.5 {
+                    sheetHeight = newHeight
                 }
             }
         }
-        .padding(20)
+        .scrollBounceBehavior(.basedOnSize)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .presentationDetents([.height(sheetHeight)])
+    }
+
+    @ViewBuilder
+    private func statusOptionButton(
+        icon: String,
+        iconColor: Color,
+        title: String,
+        subtitle: String,
+        borderColor: Color? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.headline)
+                    .foregroundStyle(iconColor)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                if let borderColor {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(borderColor, lineWidth: 1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 }
 

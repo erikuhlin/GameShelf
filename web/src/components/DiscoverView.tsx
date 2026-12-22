@@ -1200,7 +1200,7 @@ export function DiscoverView({
   return (
     <div className="space-y-8 pb-12 animate-in fade-in duration-200">
       {/* 1. Snabb-navigering (Quick Jump Bar) */}
-      <div className="sticky top-[57px] z-20 -mx-3 sm:-mx-6 lg:-mx-8 px-3 sm:px-6 lg:px-8 py-2.5 bg-[#0d0e12]/95 backdrop-blur-xl border-b border-zinc-800/80 flex items-center justify-between gap-3 overflow-x-auto scrollbar-none">
+      <div className="sticky top-16 z-20 -mx-3 sm:-mx-6 lg:-mx-8 px-3 sm:px-6 lg:px-8 py-2.5 bg-[#0d0e12]/95 backdrop-blur-xl border-b border-white/[0.06] flex items-center justify-between gap-3 overflow-x-auto scrollbar-none">
         <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             onClick={() => scrollToSection('trending')}

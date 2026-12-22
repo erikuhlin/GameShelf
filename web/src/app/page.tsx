@@ -59,8 +59,19 @@ import {
   Gamepad,
   ChevronDown,
   Target,
+  Heart,
 } from 'lucide-react';
 import { fetchDealsForGames, normalizeTitle, GameDeal } from '@/services/priceWatcherService';
+
+type LibrarySection = 'owned' | 'wishlist' | 'collections';
+
+const STATUS_DOT_COLORS: Record<PlayStatus, string> = {
+  playing: 'bg-emerald-400',
+  paused: 'bg-amber-400',
+  notStarted: 'bg-sky-400',
+  completed: 'bg-teal-400',
+  abandoned: 'bg-purple-400',
+};
 
 type LibrarySortOption =
   | 'dateAdded'
@@ -89,7 +100,10 @@ export default function HomePage() {
   const [collections, setCollections] = useState<GameCollection[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>('discover');
   const [discoverTab, setDiscoverTab] = useState<'discover' | 'calendar' | 'toplist' | 'news'>('discover');
-  const [selectedStatus, setSelectedStatus] = useState<PlayStatus | 'Alla' | 'wishlist'>('Alla');
+  const [librarySection, setLibrarySection] = useState<LibrarySection>('owned');
+  const [selectedStatus, setSelectedStatus] = useState<PlayStatus | 'Alla'>('Alla');
+  const [lastLibraryDisplayMode, setLastLibraryDisplayMode] = useState<'shelf' | 'grid' | 'list'>('shelf');
+  const [isWrappedBannerDismissed, setIsWrappedBannerDismissed] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [profileName, setProfileName] = useState<string>('');
@@ -98,7 +112,8 @@ export default function HomePage() {
 
   // Library Sorting & Filtering state (med separat sortering per flik)
   const [tabSorts, setTabSorts] = useState<Record<string, LibrarySortOption>>(DEFAULT_TAB_SORTS);
-  const librarySort = tabSorts[selectedStatus] || DEFAULT_TAB_SORTS[selectedStatus] || 'dateAdded';
+  const activeSortKey = librarySection === 'wishlist' ? 'wishlist' : selectedStatus;
+  const librarySort = tabSorts[activeSortKey] || DEFAULT_TAB_SORTS[activeSortKey] || 'dateAdded';
   const [libraryPlatformFilter, setLibraryPlatformFilter] = useState<string>('Alla');
   const [libraryPlaytimeFilter, setLibraryPlaytimeFilter] = useState<'all' | 'short' | 'medium' | 'long' | 'epic'>('all');
   const [filterOnlyOnSale, setFilterOnlyOnSale] = useState(false);
@@ -176,9 +191,31 @@ export default function HomePage() {
       } catch {}
       const savedPlatform = localStorage.getItem('gameshelf_library_platform');
       if (savedPlatform) setLibraryPlatformFilter(savedPlatform);
-      const savedOwnership = localStorage.getItem('gameshelf_library_ownership') as any;
+      const savedOwnership = localStorage.getItem('gameshelf_library_ownership');
       if (savedOwnership === 'wishlist' || savedOwnership === 'memories') {
-        setSelectedStatus('wishlist');
+        setLibrarySection('wishlist');
+      } else if (savedOwnership === 'collections') {
+        setLibrarySection('collections');
+      } else {
+        setLibrarySection('owned');
+      }
+
+      const wrappedDismissKey = `gameshelf_wrapped_banner_dismissed_${new Date().getFullYear()}`;
+      if (localStorage.getItem(wrappedDismissKey) === '1') {
+        setIsWrappedBannerDismissed(true);
+      }
+
+      const savedDisplayMode = localStorage.getItem('gameshelf_library_display_mode');
+      const legacySavedView = localStorage.getItem('gameshelf_view_mode');
+      const preferredLibraryMode = savedDisplayMode || legacySavedView;
+      if (
+        preferredLibraryMode === 'shelf' ||
+        preferredLibraryMode === 'grid' ||
+        preferredLibraryMode === 'list'
+      ) {
+        setLastLibraryDisplayMode(preferredLibraryMode);
+      } else if (!savedOwnership && legacySavedView === 'collections') {
+        setLibrarySection('collections');
       }
 
       const loaded = loadUserProfile();
@@ -200,25 +237,14 @@ export default function HomePage() {
             setProfileName(name);
             fetchRemoteProfile(uid);
           }
-
-          // Inloggad användare: återställ senast använda vy eller standard till bibliotekshylla
-          const savedView = localStorage.getItem('gameshelf_view_mode') as ViewMode;
-          if (savedView) setViewMode(savedView);
-          else setViewMode('shelf');
         } else if (savedUserId) {
           setPairedUserId(savedUserId);
           const storedName = localStorage.getItem('gameshelf_profile_name') || loaded.username;
           setProfileName(storedName);
           fetchRemoteProfile(savedUserId);
-
-          const savedView = localStorage.getItem('gameshelf_view_mode') as ViewMode;
-          if (savedView) setViewMode(savedView);
-          else setViewMode('shelf');
         } else {
           setPairedUserId(null);
           setProfileName('');
-          // Utloggad / förstagångsbesökare landar alltid i Utforska-läget
-          setViewMode('discover');
         }
       });
 
@@ -240,12 +266,6 @@ export default function HomePage() {
             localStorage.setItem('gameshelf_profile_name', name);
             setProfileName(name);
             fetchRemoteProfile(uid);
-          }
-
-          if (event === 'SIGNED_IN') {
-            const savedView = localStorage.getItem('gameshelf_view_mode') as ViewMode;
-            if (savedView) setViewMode(savedView);
-            else setViewMode('shelf');
           }
         } else if (event === 'SIGNED_OUT') {
           handleLogout();
@@ -878,7 +898,7 @@ export default function HomePage() {
   // Filterändringshandlers med localStorage-persistens (sortering sparas per flik)
   const handleSortChange = (sort: LibrarySortOption) => {
     setTabSorts((prev) => {
-      const updated = { ...prev, [selectedStatus]: sort };
+      const updated = { ...prev, [activeSortKey]: sort };
       if (typeof window !== 'undefined') {
         try {
           localStorage.setItem('gameshelf_tab_sorts', JSON.stringify(updated));
@@ -891,10 +911,23 @@ export default function HomePage() {
     setLibraryPlatformFilter(p);
     if (typeof window !== 'undefined') localStorage.setItem('gameshelf_library_platform', p);
   };
-  const handleStatusChange = (status: PlayStatus | 'Alla' | 'wishlist') => {
-    setSelectedStatus(status);
+  const handleLibrarySectionChange = (section: LibrarySection) => {
+    setLibrarySection(section);
     if (typeof window !== 'undefined') {
-      localStorage.setItem('gameshelf_library_ownership', status === 'wishlist' ? 'wishlist' : 'owned');
+      localStorage.setItem('gameshelf_library_ownership', section);
+    }
+  };
+  const handleStatusChange = (status: PlayStatus | 'Alla') => {
+    setSelectedStatus(status);
+    setLibrarySection('owned');
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('gameshelf_library_ownership', 'owned');
+    }
+  };
+  const handleDismissWrappedBanner = () => {
+    setIsWrappedBannerDismissed(true);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(`gameshelf_wrapped_banner_dismissed_${new Date().getFullYear()}`, '1');
     }
   };
 
@@ -985,7 +1018,7 @@ export default function HomePage() {
   const filteredGames = useMemo(() => {
     let result = games.filter((game) => {
       // 1. Spelstatus och Önskelista
-      if (selectedStatus === 'wishlist') {
+      if (librarySection === 'wishlist') {
         if (game.is_owned) return false;
         if (filterOnlyOnSale) {
           const deal = dealsMap[normalizeTitle(game.title)];
@@ -1202,6 +1235,7 @@ export default function HomePage() {
     return result;
   }, [
     games,
+    librarySection,
     selectedStatus,
     libraryPlatformFilter,
     libraryPlaytimeFilter,
@@ -1616,13 +1650,26 @@ export default function HomePage() {
   };
 
   const handleViewModeChange = (mode: ViewMode) => {
-    setViewMode(mode);
-    if (pairedUserId || profileName) {
+    if (mode === 'collections') {
+      setLibrarySection('collections');
+      setViewMode(lastLibraryDisplayMode);
       if (typeof window !== 'undefined') {
-        localStorage.setItem('gameshelf_view_mode', mode);
+        localStorage.setItem('gameshelf_library_ownership', 'collections');
+      }
+      return;
+    }
+
+    if (mode === 'shelf' || mode === 'grid' || mode === 'list') {
+      setLastLibraryDisplayMode(mode);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('gameshelf_library_display_mode', mode);
       }
     }
+
+    setViewMode(mode);
   };
+
+  const handleOpenLibrary = () => handleViewModeChange(lastLibraryDisplayMode);
 
   const handleLogout = async () => {
     try {
@@ -1636,6 +1683,7 @@ export default function HomePage() {
       localStorage.removeItem('gameshelf_local_games');
       localStorage.removeItem('gameshelf_local_collections');
       localStorage.removeItem('gameshelf_view_mode');
+      localStorage.removeItem('gameshelf_library_display_mode');
     }
     setProfileName('');
     setUserProfile(DEFAULT_PROFILE);
@@ -1757,6 +1805,11 @@ export default function HomePage() {
   const handleAddFromDiscover = handleAddGameToLibraryOrWishlist;
 
   const activeCollection = collections.find((c) => c.id === selectedCollectionId);
+  const isLibraryView =
+    viewMode === 'shelf' ||
+    viewMode === 'grid' ||
+    viewMode === 'list' ||
+    viewMode === 'collections';
 
   return (
     <div className="min-h-screen bg-[#0d0e12] text-zinc-100 flex flex-col">
@@ -1764,19 +1817,14 @@ export default function HomePage() {
       <Header
         viewMode={viewMode}
         onViewModeChange={handleViewModeChange}
-        onOpenAddModal={() => setIsAddModalOpen(true)}
+        onOpenLibrary={handleOpenLibrary}
         onOpenSearchModal={() => setIsSearchModalOpen(true)}
-        onOpenCollectionsModal={() => setIsCollectionsModalOpen(false)}
         onOpenPairingModal={() => setIsPairingModalOpen(true)}
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
         onOpenGamingGoalModal={() => setIsGamingGoalModalOpen(true)}
-        onOpenRouletteModal={() => setIsRouletteModalOpen(true)}
+        onOpenWrappedModal={() => setIsWrappedModalOpen(true)}
         onLogout={handleLogout}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        selectedCollectionId={selectedCollectionId}
-        onSelectCollection={setSelectedCollectionId}
-        collections={collections}
+        collectionsCount={collections.length}
         isSyncing={isSyncing}
         totalGames={games.length}
         profileName={profileName}
@@ -1786,7 +1834,7 @@ export default function HomePage() {
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-4 sm:space-y-6 pb-28 md:pb-12">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-4 sm:space-y-5 pb-28 md:pb-12">
         {/* Guest Mode Banner (Visas enbart om man har spel lokalt i biblioteksläge men inte är inloggad) */}
         {!profileName && games.length > 0 && viewMode !== 'discover' && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-zinc-900/80 border border-zinc-800 shadow-md animate-in fade-in duration-200">
@@ -1833,7 +1881,7 @@ export default function HomePage() {
         )}
 
         {/* Active Collection Filter Banner */}
-        {activeCollection && viewMode !== 'collections' && (
+        {activeCollection && isLibraryView && librarySection !== 'collections' && (
           <div className="flex items-center justify-between p-3.5 rounded-xl bg-brand-red/10 border border-brand-red/40 text-rose-200">
             <div className="flex items-center gap-2">
               <FolderKanban className="w-4 h-4 text-brand-red" />
@@ -1852,8 +1900,8 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* GOTY & Spelåret Wrapped Banner (dyker upp automatiskt i början av december varje år) */}
-        {isGotySeason() && viewMode !== 'collections' && viewMode !== 'stats' && viewMode !== 'discover' && games.length > 0 && (() => {
+        {/* Compact Dismissible GOTY & Spelåret Wrapped Ribbon */}
+        {isGotySeason() && !isWrappedBannerDismissed && isLibraryView && games.length > 0 && (() => {
           const currentYear = new Date().getFullYear().toString();
           const currentGotyId = userProfile?.gotyByYear?.[currentYear];
           const currentGotyGame = currentGotyId
@@ -1865,283 +1913,347 @@ export default function HomePage() {
             : null;
 
           return (
-            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-zinc-900/90 border border-amber-500/30 p-4 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0 shadow-inner">
-                  <Crown className="w-5 h-5 text-amber-400 animate-pulse" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                      GOTY & Spelåret Wrapped {currentYear}
-                    </span>
-                    {currentGotyGame && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30">
-                        Krönt
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-zinc-300 mt-0.5">
-                    {currentGotyGame
-                      ? `Ditt Game of the Year: "${currentGotyGame.title}". Se din årsstatistik & fira årets spelupplevelser!`
-                      : 'Kora ditt personliga Game of the Year och utforska årets gaming-ögonblick & statistik.'}
-                  </p>
-                </div>
+            <div className="px-3.5 py-2 rounded-xl bg-amber-500/[0.07] border border-amber-500/20 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="text-xs font-semibold text-amber-300 shrink-0">
+                  Spelåret Wrapped {currentYear}
+                </span>
+                <span className="text-zinc-600 hidden sm:inline">·</span>
+                <span className="text-xs text-zinc-300 truncate hidden sm:inline">
+                  {currentGotyGame
+                    ? `GOTY: ${currentGotyGame.title}`
+                    : 'Kora ditt Game of the Year & se din årsstatistik'}
+                </span>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsWrappedModalOpen(true)}
-                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition shadow-md hover:shadow-amber-500/25 shrink-0 cursor-pointer"
-              >
-                <Crown className="w-4 h-4 text-zinc-950 fill-zinc-950" />
-                <span>{currentGotyGame ? 'Se Spelåret Wrapped' : 'Kora ditt GOTY & Se Wrapped'}</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsWrappedModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-semibold transition whitespace-nowrap cursor-pointer"
+                >
+                  {currentGotyGame ? 'Öppna Wrapped' : 'Kora GOTY'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDismissWrappedBanner}
+                  aria-label="Dölj Wrapped-banner"
+                  title="Dölj banner"
+                  className="p-1 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           );
         })()}
 
-        {/* Library Sub-bar: Status Filter Tabs & View Mode Switcher */}
-        {viewMode !== 'collections' && viewMode !== 'stats' && viewMode !== 'discover' && games.length > 0 && (
-          <div className="space-y-2.5">
-            {/* Top row: Status/Wishlist Tabs (Left) & Spelmål + View Mode (Right) */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              {/* Left: Unified Tabs (Alla, Spelar nu, Pausat, Backlog, Genomspelat, Avslutat | Önskelista) */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
+        {/* Level 2: Library Section Bar (I ägo | Önskelista | Samlingar) + Mål & View Mode */}
+        {isLibraryView && (games.length > 0 || collections.length > 0 || Boolean(profileName)) && (
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.07]">
+              {/* Left: Section Underline Tabs */}
+              <div className="flex items-center gap-1 -mb-px overflow-x-auto scrollbar-none">
                 <button
-                  onClick={() => handleStatusChange('Alla')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
-                    selectedStatus === 'Alla'
-                      ? 'bg-zinc-100 text-zinc-900 shadow-md'
-                      : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+                  type="button"
+                  onClick={() => handleLibrarySectionChange('owned')}
+                  className={`relative flex items-center gap-2 px-3 pb-3 pt-1 text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+                    librarySection === 'owned' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  <span>Alla</span>
+                  <Library className="w-4 h-4" />
+                  <span>I ägo</span>
                   <span
-                    className={`px-1.5 py-0.5 rounded-full text-[10px] ${
-                      selectedStatus === 'Alla' ? 'bg-zinc-300 text-zinc-900' : 'bg-zinc-800 text-zinc-400'
+                    className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium tabular-nums ${
+                      librarySection === 'owned'
+                        ? 'bg-white/[0.08] text-zinc-200'
+                        : 'bg-white/[0.04] text-zinc-500'
                     }`}
                   >
                     {statusCounts['Alla'] || 0}
                   </span>
+                  {librarySection === 'owned' && (
+                    <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-full bg-brand-red" />
+                  )}
                 </button>
 
-                {PLAY_STATUSES.map((status) => {
-                  const isSelected = selectedStatus === status;
-                  const count = statusCounts[status] || 0;
-                  const label = getStatusDisplayTitle(status, false);
-                  return (
-                    <button
-                      key={status}
-                      onClick={() => handleStatusChange(status)}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
-                        isSelected
-                          ? 'bg-zinc-100 text-zinc-900 shadow-md'
-                          : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
-                      }`}
-                    >
-                      <span>{label}</span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded-full text-[10px] ${
-                          isSelected ? 'bg-zinc-300 text-zinc-900' : 'bg-zinc-800 text-zinc-400'
-                        }`}
-                      >
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
-
-                {/* Subtle vertical divider before Wishlist */}
-                <div className="h-4 w-px bg-zinc-800 mx-1 shrink-0" />
-
-                {/* Önskelista Tab */}
                 <button
-                  onClick={() => handleStatusChange('wishlist')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
-                    selectedStatus === 'wishlist'
-                      ? 'bg-purple-600 text-white shadow-md shadow-purple-900/40'
-                      : 'bg-zinc-900/80 text-purple-300 hover:text-purple-200 border border-purple-900/40'
+                  type="button"
+                  onClick={() => handleLibrarySectionChange('wishlist')}
+                  className={`relative flex items-center gap-2 px-3 pb-3 pt-1 text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+                    librarySection === 'wishlist' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  <span>Önskelista 🎁</span>
+                  <Heart className="w-4 h-4" />
+                  <span>Önskelista</span>
                   <span
-                    className={`px-1.5 py-0.5 rounded-full text-[10px] ${
-                      selectedStatus === 'wishlist'
-                        ? 'bg-purple-800 text-white'
-                        : 'bg-purple-950 text-purple-300'
+                    className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium tabular-nums ${
+                      librarySection === 'wishlist'
+                        ? 'bg-white/[0.08] text-zinc-200'
+                        : 'bg-white/[0.04] text-zinc-500'
                     }`}
                   >
                     {wishlistCount}
                   </span>
+                  {librarySection === 'wishlist' && (
+                    <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-full bg-brand-red" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleLibrarySectionChange('collections')}
+                  className={`relative flex items-center gap-2 px-3 pb-3 pt-1 text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+                    librarySection === 'collections' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <FolderKanban className="w-4 h-4" />
+                  <span>Samlingar</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium tabular-nums ${
+                      librarySection === 'collections'
+                        ? 'bg-white/[0.08] text-zinc-200'
+                        : 'bg-white/[0.04] text-zinc-500'
+                    }`}
+                  >
+                    {collections.length}
+                  </span>
+                  {librarySection === 'collections' && (
+                    <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-full bg-brand-red" />
+                  )}
                 </button>
               </div>
 
-              {/* Right: Spelmål-knapp + View Mode Switcher */}
-              <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+              {/* Right: Spelmål + View Mode Switcher */}
+              <div className="flex items-center gap-2 pb-2 sm:pb-2.5 self-end sm:self-auto shrink-0">
                 <button
+                  type="button"
                   onClick={() => setIsGamingGoalModalOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition shadow-sm cursor-pointer"
+                  className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap bg-white/[0.04] hover:bg-amber-500/10 text-zinc-300 hover:text-amber-200 border border-white/[0.08] hover:border-amber-500/30 transition cursor-pointer"
                   title={`Spelmål ${currentGoalYear}: ${completedGamesThisYear} av ${userProfile.annualGamingGoal || 12} klara`}
                 >
                   <Trophy className="w-3.5 h-3.5 text-amber-400" />
                   <span className="hidden sm:inline">Mål {currentGoalYear}</span>
-                  <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-500/25 text-amber-300 font-mono">
+                  <span className="text-[11px] font-mono font-semibold text-amber-300 tabular-nums">
                     {completedGamesThisYear}/{userProfile.annualGamingGoal || 12}
                   </span>
                 </button>
 
-                <div className="flex items-center bg-zinc-900/90 border border-zinc-800/90 rounded-xl p-1">
-                  <button
-                    onClick={() => setViewMode('shelf')}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                      viewMode === 'shelf'
-                        ? 'bg-zinc-800 text-white shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                    title="Hyllvy"
-                  >
-                    <Library className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Hylla</span>
-                  </button>
-                  <button
-                    onClick={() => setViewMode('grid')}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                      viewMode === 'grid'
-                        ? 'bg-zinc-800 text-white shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                    title="Rutnätsvy"
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Rutnät</span>
-                  </button>
-                  <button
-                    onClick={() => setViewMode('list')}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                      viewMode === 'list'
-                        ? 'bg-zinc-800 text-white shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                    title="Listvy"
-                  >
-                    <List className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Lista</span>
-                  </button>
-                </div>
+                {librarySection !== 'collections' && games.length > 0 && (
+                  <div className="flex items-center bg-zinc-900/90 border border-white/[0.07] rounded-lg p-0.5 h-8">
+                    <button
+                      type="button"
+                      onClick={() => handleViewModeChange('shelf')}
+                      className={`flex items-center gap-1.5 px-2.5 h-full rounded-md text-xs font-medium transition cursor-pointer ${
+                        viewMode === 'shelf'
+                          ? 'bg-zinc-800 text-white shadow-sm'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Hyllvy"
+                    >
+                      <Library className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Hylla</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleViewModeChange('grid')}
+                      className={`flex items-center gap-1.5 px-2.5 h-full rounded-md text-xs font-medium transition cursor-pointer ${
+                        viewMode === 'grid'
+                          ? 'bg-zinc-800 text-white shadow-sm'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Rutnätsvy"
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Rutnät</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleViewModeChange('list')}
+                      className={`flex items-center gap-1.5 px-2.5 h-full rounded-md text-xs font-medium transition cursor-pointer ${
+                        viewMode === 'list'
+                          ? 'bg-zinc-800 text-white shadow-sm'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Listvy"
+                    >
+                      <List className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Lista</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Bottom Sub-toolbar: Sortering & Filter (Städad och modern) */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 pb-1 border-t border-zinc-800/60 text-xs">
-              {/* Vänster: Stilrena filter controls */}
-              <div className="flex items-center gap-2 flex-wrap">
-                {/* Sortering */}
-                <div className="relative flex items-center">
-                  <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
-                  <select
-                    value={librarySort}
-                    onChange={(e) => handleSortChange(e.target.value as LibrarySortOption)}
-                    className="bg-zinc-900 border border-zinc-800 text-zinc-200 text-xs rounded-xl pl-8 pr-7 py-1.5 focus:outline-none focus:border-brand-red cursor-pointer font-medium hover:border-zinc-700 transition appearance-none"
-                  >
-                    <option value="dateAdded">Senast tillagda</option>
-                    <option value="closestToFinish">Närmast klart 🎯</option>
-                    <option value="shortestPlaytime">Kortast speltid ⚡</option>
-                    <option value="longestPlaytime">Längst speltid ⌛</option>
-                    <option value="rating">Högst betyg ⭐</option>
-                    <option value="titleAsc">Titel (A–Ö)</option>
-                    <option value="titleDesc">Titel (Ö–A)</option>
-                    <option value="releaseYearDesc">Lanseringsdatum (Nyast först)</option>
-                    <option value="releaseYearAsc">Lanseringsdatum (Äldst först)</option>
-                  </select>
-                  <ChevronDown className="w-3 h-3 text-zinc-500 absolute right-2.5 pointer-events-none" />
-                </div>
-
-                {/* Plattform */}
-                {availablePlatforms.length > 2 && (
-                  <div className="relative flex items-center">
-                    <Gamepad className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
-                    <select
-                      value={libraryPlatformFilter}
-                      onChange={(e) => handlePlatformChange(e.target.value)}
-                      className={`border text-xs rounded-xl pl-8 pr-7 py-1.5 focus:outline-none focus:border-brand-red cursor-pointer font-medium transition appearance-none ${
-                        libraryPlatformFilter !== 'Alla'
-                          ? 'bg-zinc-800 border-zinc-600 text-white font-semibold'
-                          : 'bg-zinc-900 border-zinc-800 text-zinc-200 hover:border-zinc-700'
+            {/* Level 3: Context-aware Status Chips (only on I ägo) & Filter Strip */}
+            {librarySection !== 'collections' && games.length > 0 && (
+              <div className="space-y-2.5">
+                {librarySection === 'owned' && (
+                  <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
+                    <button
+                      type="button"
+                      onClick={() => handleStatusChange('Alla')}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs whitespace-nowrap transition cursor-pointer ${
+                        selectedStatus === 'Alla'
+                          ? 'bg-zinc-100 text-zinc-950 font-semibold shadow-sm'
+                          : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05] font-medium'
                       }`}
                     >
-                      {availablePlatforms.map((p) => (
-                        <option key={p} value={p}>
-                          {p === 'Alla' ? 'Alla plattformar' : p}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="w-3 h-3 text-zinc-500 absolute right-2.5 pointer-events-none" />
+                      <span>Alla</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] tabular-nums leading-none ${
+                          selectedStatus === 'Alla' ? 'bg-black/10 text-zinc-800' : 'text-zinc-500'
+                        }`}
+                      >
+                        {statusCounts['Alla'] || 0}
+                      </span>
+                    </button>
+
+                    {PLAY_STATUSES.map((status) => {
+                      const isSelected = selectedStatus === status;
+                      const count = statusCounts[status] || 0;
+                      const label = getStatusDisplayTitle(status, false);
+                      return (
+                        <button
+                          key={status}
+                          type="button"
+                          onClick={() => handleStatusChange(status)}
+                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs whitespace-nowrap transition cursor-pointer ${
+                            isSelected
+                              ? 'bg-zinc-100 text-zinc-950 font-semibold shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05] font-medium'
+                          }`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_DOT_COLORS[status]}`} />
+                          <span>{label}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[10px] tabular-nums leading-none ${
+                              isSelected ? 'bg-black/10 text-zinc-800' : 'text-zinc-500'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
 
-                {/* Speltid */}
-                <div className="relative flex items-center">
-                  <Clock className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
-                  <select
-                    value={libraryPlaytimeFilter}
-                    onChange={(e) => setLibraryPlaytimeFilter(e.target.value as any)}
-                    className={`border text-xs rounded-xl pl-8 pr-7 py-1.5 focus:outline-none focus:border-brand-red cursor-pointer font-medium transition appearance-none ${
-                      libraryPlaytimeFilter !== 'all'
-                        ? 'bg-zinc-800 border-zinc-600 text-white font-semibold'
-                        : 'bg-zinc-900 border-zinc-800 text-zinc-200 hover:border-zinc-700'
-                    }`}
-                  >
-                    <option value="all">Alla speltider</option>
-                    <option value="short">Snabbspel (&lt; 5h)</option>
-                    <option value="medium">Mellan (5–15h)</option>
-                    <option value="long">Långt (15–40h)</option>
-                    <option value="epic">Episkt (40h+)</option>
-                  </select>
-                  <ChevronDown className="w-3 h-3 text-zinc-500 absolute right-2.5 pointer-events-none" />
+                {/* Filter & Sort bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                  {/* Vänster: Stilrena filter controls */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {/* Sortering */}
+                    <div className="relative flex items-center">
+                      <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
+                      <select
+                        value={librarySort}
+                        onChange={(e) => handleSortChange(e.target.value as LibrarySortOption)}
+                        className="bg-zinc-900/75 border border-white/[0.08] hover:border-white/[0.16] text-zinc-200 text-xs rounded-lg pl-8 pr-7 py-1.5 focus:outline-none focus:border-brand-red cursor-pointer font-medium transition appearance-none"
+                      >
+                        <option value="dateAdded">Senast tillagda</option>
+                        <option value="closestToFinish">Närmast klart 🎯</option>
+                        <option value="shortestPlaytime">Kortast speltid ⚡</option>
+                        <option value="longestPlaytime">Längst speltid ⌛</option>
+                        <option value="rating">Högst betyg ⭐</option>
+                        <option value="titleAsc">Titel (A–Ö)</option>
+                        <option value="titleDesc">Titel (Ö–A)</option>
+                        <option value="releaseYearDesc">Lanseringsdatum (Nyast först)</option>
+                        <option value="releaseYearAsc">Lanseringsdatum (Äldst först)</option>
+                      </select>
+                      <ChevronDown className="w-3 h-3 text-zinc-500 absolute right-2.5 pointer-events-none" />
+                    </div>
+
+                    {/* Plattform */}
+                    {availablePlatforms.length > 2 && (
+                      <div className="relative flex items-center">
+                        <Gamepad className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
+                        <select
+                          value={libraryPlatformFilter}
+                          onChange={(e) => handlePlatformChange(e.target.value)}
+                          className={`border text-xs rounded-lg pl-8 pr-7 py-1.5 focus:outline-none focus:border-brand-red cursor-pointer font-medium transition appearance-none ${
+                            libraryPlatformFilter !== 'Alla'
+                              ? 'bg-zinc-800 border-white/[0.18] text-white'
+                              : 'bg-zinc-900/75 border-white/[0.08] hover:border-white/[0.16] text-zinc-200'
+                          }`}
+                        >
+                          {availablePlatforms.map((p) => (
+                            <option key={p} value={p}>
+                              {p === 'Alla' ? 'Alla plattformar' : p}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="w-3 h-3 text-zinc-500 absolute right-2.5 pointer-events-none" />
+                      </div>
+                    )}
+
+                    {/* Speltid */}
+                    <div className="relative flex items-center">
+                      <Clock className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
+                      <select
+                        value={libraryPlaytimeFilter}
+                        onChange={(e) => setLibraryPlaytimeFilter(e.target.value as any)}
+                        className={`border text-xs rounded-lg pl-8 pr-7 py-1.5 focus:outline-none focus:border-brand-red cursor-pointer font-medium transition appearance-none ${
+                          libraryPlaytimeFilter !== 'all'
+                            ? 'bg-zinc-800 border-white/[0.18] text-white'
+                            : 'bg-zinc-900/75 border-white/[0.08] hover:border-white/[0.16] text-zinc-200'
+                        }`}
+                      >
+                        <option value="all">Alla speltider</option>
+                        <option value="short">Snabbspel (&lt; 5h)</option>
+                        <option value="medium">Mellan (5–15h)</option>
+                        <option value="long">Långt (15–40h)</option>
+                        <option value="epic">Episkt (40h+)</option>
+                      </select>
+                      <ChevronDown className="w-3 h-3 text-zinc-500 absolute right-2.5 pointer-events-none" />
+                    </div>
+
+                    {/* Önskelista - Endast med rabatt toggle */}
+                    {librarySection === 'wishlist' && (
+                      <button
+                        type="button"
+                        onClick={() => setFilterOnlyOnSale((prev) => !prev)}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          filterOnlyOnSale
+                            ? 'bg-gradient-to-r from-brand-red to-orange-500 text-white shadow-sm'
+                            : 'bg-zinc-900/75 border border-white/[0.08] hover:border-white/[0.16] text-zinc-300 hover:text-white'
+                        }`}
+                        title="Filtrera för att endast visa spel med aktiv rabatt"
+                      >
+                        <Flame className={`w-3.5 h-3.5 fill-current ${filterOnlyOnSale ? 'text-white' : 'text-orange-400'}`} />
+                        <span>Endast rea {wishlistOnSaleCount > 0 ? `(${wishlistOnSaleCount})` : ''}</span>
+                      </button>
+                    )}
+
+                    {/* Återställ filter om något filter är aktivt */}
+                    {(libraryPlatformFilter !== 'Alla' ||
+                      libraryPlaytimeFilter !== 'all' ||
+                      (librarySection === 'wishlist' && filterOnlyOnSale)) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLibraryPlatformFilter('Alla');
+                          setLibraryPlaytimeFilter('all');
+                          setFilterOnlyOnSale(false);
+                        }}
+                        className="text-xs text-zinc-400 hover:text-zinc-200 underline px-1 cursor-pointer"
+                      >
+                        Rensa filter
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Höger: Diskret resultaträknare */}
+                  <div className="text-xs text-zinc-500 hidden sm:block font-medium tabular-nums">
+                    Visar {filteredGames.length} {filteredGames.length === 1 ? 'spel' : 'spel'}
+                  </div>
                 </div>
-
-                {/* Önskelista - Endast med rabatt toggle */}
-                {selectedStatus === 'wishlist' && (
-                  <button
-                    type="button"
-                    onClick={() => setFilterOnlyOnSale((prev) => !prev)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                      filterOnlyOnSale
-                        ? 'bg-gradient-to-r from-red-600 to-orange-500 text-white shadow-md shadow-red-900/30'
-                        : 'bg-zinc-900/90 text-zinc-300 hover:text-white border border-zinc-800'
-                    }`}
-                    title="Filtrera för att endast visa spel med aktiv rabatt"
-                  >
-                    <Flame className="w-3.5 h-3.5 fill-current text-orange-400" />
-                    <span>Endast rea {wishlistOnSaleCount > 0 ? `(${wishlistOnSaleCount})` : ''}</span>
-                  </button>
-                )}
-
-                {/* Återställ filter om något filter är aktivt */}
-                {(libraryPlatformFilter !== 'Alla' || libraryPlaytimeFilter !== 'all' || (selectedStatus === 'wishlist' && filterOnlyOnSale)) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLibraryPlatformFilter('Alla');
-                      setLibraryPlaytimeFilter('all');
-                      setFilterOnlyOnSale(false);
-                    }}
-                    className="text-xs text-zinc-400 hover:text-zinc-200 underline px-1 cursor-pointer"
-                  >
-                    Rensa filter
-                  </button>
-                )}
               </div>
-
-              {/* Höger: Diskret resultaträknare */}
-              <div className="text-xs text-zinc-500 hidden sm:block font-medium">
-                Visar {filteredGames.length} {filteredGames.length === 1 ? 'spel' : 'spel'}
-              </div>
-            </div>
+            )}
           </div>
         )}
 
-        {/* Views Switcher: Discover, Collections, Stats, or Library (Shelf, Grid, List) */}
+        {/* Views Switcher: Discover, Stats, Collections, or Library (Shelf, Grid, List) */}
         {viewMode === 'discover' ? (
           <DiscoverView
             games={games}
@@ -2161,14 +2273,6 @@ export default function HomePage() {
             activeTab={discoverTab}
             onTabChange={setDiscoverTab}
           />
-        ) : viewMode === 'collections' ? (
-          <CollectionsView
-            collections={collections}
-            games={games}
-            onCreateCollection={handleCollectionCreated}
-            onDeleteCollection={handleCollectionDeleted}
-            onSelectGame={setSelectedGame}
-          />
         ) : viewMode === 'stats' ? (
           <StatsDashboardView
             games={games}
@@ -2176,6 +2280,15 @@ export default function HomePage() {
             onOpenWrapped={() => setIsWrappedModalOpen(true)}
             onOpenGamingGoal={() => setIsGamingGoalModalOpen(true)}
             annualGoal={userProfile.annualGamingGoal}
+          />
+        ) : librarySection === 'collections' ? (
+          <CollectionsView
+            collections={collections}
+            games={games}
+            onCreateCollection={handleCollectionCreated}
+            onDeleteCollection={handleCollectionDeleted}
+            onSelectGame={setSelectedGame}
+            embedded
           />
         ) : games.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 sm:py-28 text-center px-4 rounded-3xl border border-zinc-800/80 bg-gradient-to-b from-zinc-900/40 via-zinc-950/60 to-zinc-950/80 shadow-2xl max-w-2xl mx-auto my-6">
@@ -2209,6 +2322,24 @@ export default function HomePage() {
               </button>
             </div>
           </div>
+        ) : librarySection === 'wishlist' && wishlistCount === 0 ? (
+          <div className="flex flex-col items-center justify-center py-20 text-center px-4 rounded-2xl border border-white/[0.06] bg-zinc-900/40 max-w-lg mx-auto my-6">
+            <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-white/[0.08] flex items-center justify-center mb-4">
+              <Heart className="w-5 h-5 text-zinc-400" />
+            </div>
+            <h3 className="text-base font-semibold text-white mb-1">Önskelistan är tom</h3>
+            <p className="text-xs text-zinc-400 max-w-xs mb-5">
+              Lägg till spel du ser fram emot eller vill bevaka rea på via sökningen.
+            </p>
+            <button
+              type="button"
+              onClick={() => setIsSearchModalOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-red hover:bg-brand-redPressed text-white text-xs font-semibold transition cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Sök & lägg till spel</span>
+            </button>
+          </div>
         ) : filteredGames.length === 0 ? (
           <div className="text-center py-16 text-zinc-400">
             <p className="text-sm">Inga spel matchar det valda filtret eller sökningen.</p>
@@ -2216,7 +2347,8 @@ export default function HomePage() {
         ) : (
           <>
             {/* Spelar just nu - horisontell strip överst i biblioteket (motsvarande appen) */}
-            {selectedStatus === 'Alla' &&
+            {librarySection === 'owned' &&
+              selectedStatus === 'Alla' &&
               !searchQuery.trim() &&
               playingNowGames.length > 0 && (
                 <div className="mb-6 space-y-2.5">
@@ -2305,7 +2437,7 @@ export default function HomePage() {
               )}
 
             {/* Sektionsuppdelning vid Spelar nu eller vid sorterat på Närmast klart: Aktiva äventyr vs Löpande multiplayer med divider */}
-            {(selectedStatus === 'playing' || librarySort === 'closestToFinish') &&
+            {librarySection === 'owned' && (selectedStatus === 'playing' || librarySort === 'closestToFinish') &&
               (() => {
                 const progressGames = filteredGames.filter((g) => !isMultiplayerOrOngoing(g));
                 const ongoingGames = filteredGames.filter((g) => isMultiplayerOrOngoing(g));
@@ -2397,7 +2529,7 @@ export default function HomePage() {
                 );
               })()}
 
-            {selectedStatus !== 'playing' && librarySort !== 'closestToFinish' && (
+            {!(librarySection === 'owned' && (selectedStatus === 'playing' || librarySort === 'closestToFinish')) && (
               <>
                 {viewMode === 'shelf' && (
                   <ShelfView games={filteredGames} onSelectGame={setSelectedGame} dealsMap={dealsMap} />

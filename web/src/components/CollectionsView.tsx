@@ -20,6 +20,7 @@ interface CollectionsViewProps {
   onCreateCollection: (col: GameCollection) => void;
   onDeleteCollection: (id: string) => void;
   onSelectGame: (game: Game) => void;
+  embedded?: boolean;
 }
 
 export function CollectionsView({
@@ -28,6 +29,7 @@ export function CollectionsView({
   onCreateCollection,
   onDeleteCollection,
   onSelectGame,
+  embedded = false,
 }: CollectionsViewProps) {
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
@@ -251,29 +253,46 @@ export function CollectionsView({
 
   // Översikt över alla samlingar
   return (
-    <div className="space-y-8 pb-16 animate-in fade-in duration-200">
+    <div className="space-y-6 pb-16 animate-in fade-in duration-200">
       {/* Header & Create Button */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-2xl font-bold text-white tracking-tight">Samlingar</h2>
-            <span className="text-xs px-2.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700">
-              {collections.length} {collections.length === 1 ? 'samling' : 'samlingar'}
-            </span>
-          </div>
-          <p className="text-xs text-zinc-400 mt-1">
+      {embedded ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-zinc-400">
             Skapa egna temalistor som Favoriter, Klassiker, Backlog eller Co-op
           </p>
+          <button
+            type="button"
+            onClick={() => setIsCreating(!isCreating)}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-red hover:bg-brand-redPressed text-white text-xs font-semibold shadow-sm transition self-start sm:self-auto cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{isCreating ? 'Avbryt' : 'Ny samling'}</span>
+          </button>
         </div>
+      ) : (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-2xl font-bold text-white tracking-tight">Samlingar</h2>
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700">
+                {collections.length} {collections.length === 1 ? 'samling' : 'samlingar'}
+              </span>
+            </div>
+            <p className="text-xs text-zinc-400 mt-1">
+              Skapa egna temalistor som Favoriter, Klassiker, Backlog eller Co-op
+            </p>
+          </div>
 
-        <button
-          onClick={() => setIsCreating(!isCreating)}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-red hover:bg-brand-redPressed text-white text-xs font-semibold shadow-lg shadow-brand-red/20 transition self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{isCreating ? 'Avbryt' : 'Ny samling'}</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setIsCreating(!isCreating)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-red hover:bg-brand-redPressed text-white text-xs font-semibold shadow-lg shadow-brand-red/20 transition self-start sm:self-auto cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{isCreating ? 'Avbryt' : 'Ny samling'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Inline Create Collection Box */}
       {isCreating && (

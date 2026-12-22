@@ -2,20 +2,18 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import {
-  Smartphone,
   LogOut,
   User,
-  ShieldCheck,
   ChevronDown,
   RefreshCw,
   QrCode,
-  Layers,
   Sparkles,
   Trophy,
+  Crown,
 } from 'lucide-react';
 
 import { UserProfile } from '@/types/profile';
-import { AVATAR_PRESETS } from '@/lib/profileStore';
+import { AVATAR_PRESETS, isGotySeason } from '@/lib/profileStore';
 
 interface ProfileMenuProps {
   profileName?: string;
@@ -26,6 +24,7 @@ interface ProfileMenuProps {
   onOpenPairingModal: () => void;
   onOpenProfileModal?: () => void;
   onOpenGamingGoalModal?: () => void;
+  onOpenWrappedModal?: () => void;
   onLogout: () => void;
 }
 
@@ -38,23 +37,31 @@ export function ProfileMenu({
   onOpenPairingModal,
   onOpenProfileModal,
   onOpenGamingGoalModal,
+  onOpenWrappedModal,
   onLogout,
 }: ProfileMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  // Close when clicking outside
+  // Close when clicking outside or pressing Escape
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setIsOpen(false);
       }
     }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setIsOpen(false);
+      }
+    }
     if (isOpen) {
       document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('keydown', handleKeyDown);
     }
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen]);
 
@@ -62,8 +69,9 @@ export function ProfileMenu({
   if (!profileName) {
     return (
       <button
+        type="button"
         onClick={onOpenPairingModal}
-        className="flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-700/80 hover:border-zinc-500 rounded-xl transition shadow-sm active:scale-95 cursor-pointer"
+        className="h-9 flex items-center gap-2 px-3.5 text-xs font-semibold bg-zinc-900/90 hover:bg-zinc-800/90 text-zinc-200 border border-white/[0.08] hover:border-white/[0.15] rounded-xl transition shadow-sm active:scale-95 cursor-pointer"
         title="Logga in eller Skapa konto (Webb & iPhone)"
       >
         <User className="w-3.5 h-3.5 text-brand-red" />
@@ -115,13 +123,21 @@ export function ProfileMenu({
     <div className="relative" ref={menuRef}>
       {/* Profile Button */}
       <button
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-2.5 px-3 py-1.5 bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 rounded-xl transition shadow-sm"
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
+        title={isSyncing ? 'Synkroniserar med iPhone…' : 'Synkad med iPhone'}
+        className="h-9 flex items-center gap-2 px-2.5 bg-zinc-900/90 hover:bg-zinc-800/90 border border-white/[0.08] hover:border-white/[0.15] rounded-xl transition cursor-pointer"
       >
         {/* Avatar */}
         <div className="relative">
           {renderAvatar('sm')}
-          <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-zinc-900 animate-pulse" />
+          <span
+            className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[#0d0e12] ${
+              isSyncing ? 'bg-amber-400' : 'bg-emerald-500'
+            }`}
+          />
         </div>
 
         {/* Name */}
@@ -147,9 +163,17 @@ export function ProfileMenu({
               </div>
               <div className="overflow-hidden">
                 <h4 className="text-sm font-bold text-white truncate">{profileName}</h4>
-                <div className="flex items-center gap-1.5 text-[11px] text-emerald-400 font-medium">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                  <span>Synkroniserat bibliotek</span>
+                <div
+                  className={`flex items-center gap-1.5 text-[11px] font-medium ${
+                    isSyncing ? 'text-amber-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {isSyncing ? (
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  )}
+                  <span>{isSyncing ? 'Synkroniserar…' : 'Synkad med iPhone'}</span>
                 </div>
               </div>
             </div>
@@ -170,11 +194,12 @@ export function ProfileMenu({
           {/* Menu Items */}
           <div className="space-y-1">
             <button
+              type="button"
               onClick={() => {
                 setIsOpen(false);
                 onOpenGamingGoalModal?.();
               }}
-              className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-amber-300 hover:text-amber-200 hover:bg-amber-950/25 rounded-xl transition"
+              className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-amber-300 hover:text-amber-200 hover:bg-amber-950/25 rounded-xl transition cursor-pointer"
             >
               <div className="flex items-center gap-2.5">
                 <Trophy className="w-4 h-4 text-amber-400" />
@@ -187,48 +212,67 @@ export function ProfileMenu({
               )}
             </button>
 
+            {isGotySeason() && onOpenWrappedModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenWrappedModal();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-amber-300 hover:text-amber-200 hover:bg-amber-950/25 rounded-xl transition cursor-pointer"
+              >
+                <Crown className="w-4 h-4 text-amber-400" />
+                <span>Spelåret Wrapped {new Date().getFullYear()}</span>
+              </button>
+            )}
+
             <button
+              type="button"
               onClick={() => {
                 setIsOpen(false);
                 onOpenProfileModal?.();
               }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-xl transition"
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-xl transition cursor-pointer"
             >
               <User className="w-4 h-4 text-brand-red" />
               <span>Min profil & Spel-DNA</span>
             </button>
 
             <button
+              type="button"
               onClick={() => {
                 setIsOpen(false);
                 onOpenPairingModal();
               }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-xl transition"
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-xl transition cursor-pointer"
             >
               <QrCode className="w-4 h-4 text-zinc-400" />
               <span>Koppla en annan iPhone / Visa kod</span>
             </button>
 
-            <a
-              href="/test-progress"
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-amber-400 hover:text-amber-300 hover:bg-amber-950/20 rounded-xl transition"
-            >
-              <Sparkles className="w-4 h-4 text-amber-400" />
-              <span>Lab: Kapitel & Framsteg</span>
-            </a>
+            <div className="border-t border-white/[0.06] pt-1.5 mt-1.5 space-y-1">
+              <a
+                href="/test-progress"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05] rounded-xl transition"
+              >
+                <Sparkles className="w-4 h-4 text-zinc-500" />
+                <span>Lab: Kapitel & Framsteg</span>
+              </a>
 
-            <button
-              onClick={() => {
-                setIsOpen(false);
-                if (confirm('Vill du koppla från och logga ut från denna webbläsare?')) {
-                  onLogout();
-                }
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-xl transition"
-            >
-              <LogOut className="w-4 h-4 text-rose-400" />
-              <span>Logga ut / Koppla från</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  if (confirm('Vill du koppla från och logga ut från denna webbläsare?')) {
+                    onLogout();
+                  }
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-xl transition cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 text-rose-400" />
+                <span>Logga ut / Koppla från</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

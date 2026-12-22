@@ -16,6 +16,7 @@ import {
 import { ProfileMenu } from './ProfileMenu';
 
 import { UserProfile } from '@/types/profile';
+import type { DiscoverTab } from './DiscoverView';
 
 export type ViewMode = 'shelf' | 'grid' | 'list' | 'discover' | 'collections' | 'stats';
 
@@ -34,8 +35,8 @@ interface HeaderProps {
   totalGames: number;
   profileName?: string;
   profile?: UserProfile;
-  discoverTab?: 'discover' | 'calendar' | 'toplist' | 'news';
-  onDiscoverTabChange?: (tab: 'discover' | 'calendar' | 'toplist' | 'news') => void;
+  discoverTab?: DiscoverTab;
+  onDiscoverTabChange?: (tab: DiscoverTab) => void;
 }
 
 export function Header({

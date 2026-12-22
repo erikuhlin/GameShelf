@@ -25,7 +25,7 @@ import { GameDetailModal } from '@/components/GameDetailModal';
 import { CollectionsModal } from '@/components/CollectionsModal';
 import { PairingModal } from '@/components/PairingModal';
 import { GameRouletteModal } from '@/components/GameRouletteModal';
-import { DiscoverView } from '@/components/DiscoverView';
+import { DiscoverView, DiscoverTab } from '@/components/DiscoverView';
 import { UniversalSearchModal } from '@/components/UniversalSearchModal';
 import { ProfileModal } from '@/components/ProfileModal';
 import { CompanyModal } from '@/components/CompanyModal';
@@ -99,7 +99,7 @@ export default function HomePage() {
   const [games, setGames] = useState<Game[]>([]);
   const [collections, setCollections] = useState<GameCollection[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>('discover');
-  const [discoverTab, setDiscoverTab] = useState<'discover' | 'calendar' | 'toplist' | 'news'>('discover');
+  const [discoverTab, setDiscoverTab] = useState<DiscoverTab>('discover');
   const [librarySection, setLibrarySection] = useState<LibrarySection>('owned');
   const [selectedStatus, setSelectedStatus] = useState<PlayStatus | 'Alla'>('Alla');
   const [lastLibraryDisplayMode, setLastLibraryDisplayMode] = useState<'shelf' | 'grid' | 'list'>('shelf');
